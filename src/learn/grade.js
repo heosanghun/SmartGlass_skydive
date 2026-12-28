@@ -48,17 +48,18 @@ export function machine(spec, cells = 60_000) {
   } catch (e) { return { ok: false, notes: [e.message], warnings: [], minutes: 0 }; }
 }
 
-/** Score from 0 to 1, and in words what was wrong. */
+/** Score from 0 to 1, and in words what was wrong. A wrong part never scores as much as asking back: otherwise the loop learns to guess. */
 export function grade(want, got) {
   if (got.error) return { score: 0, pass: false, notes: [got.error] };
+  if (want.action === 'design' && got.action === 'question') return { score: 0.5, pass: false, notes: ['만들 수 있는데 되물었습니다'] };
   if (got.action !== want.action) return { score: 0, pass: false, notes: [`"${want.action}"이어야 하는데 "${got.action}"으로 답했습니다`] };
   if (want.action === 'view') { const ok = want.view === got.view; return { score: ok ? 1 : 0, pass: ok, notes: ok ? [] : [`화면 동작이 "${want.view}"이어야 하는데 "${got.view}"입니다`] }; }
   if (want.action !== 'design') return { score: 1, pass: true, notes: [] };
-  const problems = validateSpec(got.spec); if (problems.length) return { score: 0.1, pass: false, notes: problems.slice(0, 3) };
+  const problems = validateSpec(got.spec); if (problems.length) return { score: 0.05, pass: false, notes: problems.slice(0, 3) };
   const d = difference(want.spec, got.spec), notes = [], bad = d.features.filter((f) => f.share > 1 - PASS), local = d.features.length ? d.features.reduce((s, f) => s + Math.max(0, 1 - f.share), 0) / d.features.length : 1;
   let score = 0.5 * Math.max(0, 1 - d.share) + 0.5 * local;
   for (const f of bad.slice(0, 5)) notes.push(`${f.name}이 ${Math.round(f.share * 100)}% 어긋납니다`);
   if (d.share > 1 - PASS && !bad.length) notes.push(`깎이면 안 될 곳이 깎였거나 바깥 치수가 다릅니다 (${Math.round(d.share * 100)}%)`);
   if (want.spec.material !== got.spec.material) { score *= 0.8; notes.push(`소재가 ${want.spec.material}이어야 하는데 ${got.spec.material}입니다`); }
-  return { score: Math.round(score * 1000) / 1000, pass: d.share <= 1 - PASS && !notes.length, notes };
+  const pass = d.share <= 1 - PASS && !notes.length; return { score: Math.round((pass ? score : score * 0.45) * 1000) / 1000, pass, notes };
 }

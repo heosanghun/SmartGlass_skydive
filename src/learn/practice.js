@@ -26,32 +26,33 @@ const SPEECH = [
 
 /** A part for a practice drawing: dimensioned from the lower left corner, like a workshop drawing. */
 function partToDraw(r, level) {
-  const L = r.int(70, 120, 2), W = r.int(50, 80, 2), H = r.int(14, 30), x0 = -L / 2, y0 = -W / 2, spec = plate(L, W, H, { material: 'S45C' }), e = r.int(8, 12), d = r.pick([6, 7, 8]);
+  const L = r.int(70, 120, 2), W = r.int(50, 80, 2), H = r.int(14, 30), x0 = -L / 2, y0 = -W / 2, spec = plate(L, W, H, { material: r.pick(MATERIAL)[1] }), e = r.int(8, 12), d = r.pick([6, 7, 8]);
   spec.holes = corners4(L / 2 - e, W / 2 - e).slice(0, level > 2 ? 2 : 4).map(([x, y]) => hole(x, y, d));
   const l = 2 * r.int(10, 14), w = 2 * r.int(6, 8), px = r.int(-6, 6), py = level > 2 ? r.int(-2, 4) : 0; spec.pockets = [{ x: px, y: py, length: l, width: w, depth: r.int(4, 9), corner_radius: r.pick([3, 4, 5]) }];
   if (level > 1) spec.corners = r.pick([{ type: 'fillet', size: 5 }, { type: 'chamfer', size: 4 }]);
   if (level > 2) { spec.holes.push(hole(x0 + e, y0 + W - e, 6.8, H - 6)); const s = r.int(6, 9), z = r.int(3, 6); spec.cavities = [{ depth: z, outline: [[L / 2 - s, -W / 2 - 12], [L / 2 + 12, -W / 2 - 12], [L / 2 + 12, W / 2 + 12], [L / 2 - s, W / 2 + 12]].map(([x, y]) => ({ x, y, bulge: 0 })), islands: [] }]; spec.holes = spec.holes.filter((h) => h.x < L / 2 - s - 6); spec.holes = [spec.holes[0], spec.holes.at(-1)]; }
   return spec;
 }
-/** The drawing as SVG: plan view with dimensions and a section. */
-export function drawingOf(spec) {
+/** The drawing as SVG: plan view with dimensions and a section. hide: a size that is stained over and appears nowhere else ('height', 'depth' or 'diameter'). */
+export function drawingOf(spec, hide = '') {
   const { base: b, holes, pockets: [p], corners: c, cavities: [step] } = spec, L = b.length, W = b.width, H = b.height, X = (x) => 60 + x + L / 2, Y = (y) => 45 + W / 2 - y, S = 45 + W + 40, out = [];
   const line = (a, b2, x, y, k = '') => out.push(`<path class="${k}" d="M${a} ${b2}L${x} ${y}"/>`), text = (x, y, t, turn = 0, anchor = 'middle') => out.push(`<text x="${x}" y="${y}" text-anchor="${anchor}"${turn ? ` transform="rotate(-90 ${x} ${y})"` : ''}>${t}</text>`);
   const f = (v) => String(Math.round(v * 100) / 100), across = (a, z, y, from, t = f(z - a)) => { for (const x of [a, z]) line(x, from, x, y + (y < from ? -1.5 : 1.5), 't'); out.push(`<path class="t" marker-start="url(#a)" marker-end="url(#a)" d="M${a} ${y}H${z}"/>`); text((a + z) / 2, y - 1, t); }, up = (a, z, x, from, t = f(Math.abs(a - z))) => { for (const y of [a, z]) line(from, y, x + (x < from ? -1.5 : 1.5), y, 't'); out.push(`<path class="t" marker-start="url(#a)" marker-end="url(#a)" d="M${x} ${a}V${z}"/>`); text(x - 1, (a + z) / 2, t, 1); };
+  const stain = (x, y) => out.push(`<ellipse cx="${x}" cy="${y}" rx="6" ry="4.5" style="fill:#4b4038;stroke:none"/>`);
   const q = c.type === 'none' ? 0 : c.size, turn = c.type === 'fillet' ? (x, y) => `A${q} ${q} 0 0 1 ${x} ${y}` : (x, y) => `L${x} ${y}`, l = X(-L / 2), rr = X(L / 2), t = Y(W / 2), bt = Y(-W / 2);
   out.push(`<path d="M${l + q} ${t}H${rr - q}${turn(rr, t + q)}V${bt - q}${turn(rr - q, bt)}H${l + q}${turn(l, bt - q)}V${t + q}${turn(l + q, t)}Z"/>`);
   across(l, rr, bt + 22, bt); up(t, bt, l - 32, l);
   if (q) text(rr + 2, t - 3, c.type === 'fillet' ? `4-R${q}` : `4-C${q}`, 0, 'start');
   const groups = new Map(); for (const h of holes) { const k = `${h.diameter}/${h.depth}`; groups.set(k, [...(groups.get(k) ?? []), h]); }
   let n = 0; for (const g of groups.values()) { const h = g[0], x = X(h.x), y = Y(h.y), say = h.diameter === 6.8 ? `M8 탭 깊이 ${h.depth}` : `${g.length > 1 ? `${g.length}-` : ''}Ø${h.diameter} 관통`; for (const o of g) { out.push(`<circle cx="${X(o.x)}" cy="${Y(o.y)}" r="${o.diameter / 2}"/>`); if (h.diameter === 6.8) out.push(`<path class="t" d="M${X(o.x) + 4} ${Y(o.y)}A4 4 0 1 1 ${X(o.x)} ${Y(o.y) - 4}"/>`); line(X(o.x) - o.diameter / 2 - 2, Y(o.y), X(o.x) + o.diameter / 2 + 2, Y(o.y), 'c'); line(X(o.x), Y(o.y) - o.diameter / 2 - 2, X(o.x), Y(o.y) + o.diameter / 2 + 2, 'c'); }
-    const top = h.y > 0, ly = top ? t - 22 - 7 * n : bt + 32; out.push(`<path class="t" d="M${x} ${y + (top ? -1 : 1) * h.diameter / 2}L${x + 8} ${ly}h4"/>`); text(x + 13, ly + 1.5, say, 0, 'start'); n++; }
+    const top = h.y > 0, ly = top ? t - 22 - 7 * n : bt + 32; out.push(`<path class="t" d="M${x} ${y + (top ? -1 : 1) * h.diameter / 2}L${x + 8} ${ly}h4"/>`); text(x + 13, ly + 1.5, say, 0, 'start'); if (hide === 'diameter' && !n) stain(x + 21, ly); n++; }
   const xs = [...new Set(holes.map((h) => h.x))].sort((a, z) => a - z), ys = [...new Set(holes.map((h) => h.y))].sort((a, z) => a - z);
   across(l, X(xs[0]), bt + 8, bt); if (xs.length > 1) across(X(xs[0]), X(xs.at(-1)), bt + 8, bt); up(bt, Y(ys[0]), l - 9, l); if (ys.length > 1) up(Y(ys[0]), Y(ys.at(-1)), l - 9, l);
   const x1 = X(p.x - p.length / 2), x2 = x1 + p.length, y1 = Y(p.y + p.width / 2), y2 = y1 + p.width; out.push(`<rect x="${x1}" y="${y1}" width="${p.length}" height="${p.width}" rx="${p.corner_radius}"/>`); text((x1 + x2) / 2, (y1 + y2) / 2 + 1.5, `4-R${p.corner_radius}`);
   across(l, x1, t - 6, t); across(x1, x2, t - 6, t); up(bt, y2, rr + 9, x2); up(y2, y1, rr + 9, x2);
   if (step) { const sx = X(step.outline[0].x); line(sx, t, sx, bt); across(sx, rr, bt + 14, bt); }
   const z0 = S, z1 = S + H, end = step ? X(step.outline[0].x) : rr; out.push(`<path d="M${l} ${z0}H${x1}V${z0 + p.depth}H${x2}V${z0}H${end}${step ? `V${z0 + step.depth}H${rr}` : ''}V${z1}H${l}Z" fill="url(#h)"/>`);
-  up(z0, z1, l - 9, l); up(z0, z0 + p.depth, (x1 + x2) / 2 + 3, x2); if (step) up(z0, z0 + step.depth, rr + 9, rr); text((l + rr) / 2, z1 + 8, '단면도 (포켓 중심)');
+  up(z0, z1, l - 9, l); up(z0, z0 + p.depth, (x1 + x2) / 2 + 3, x2); if (step) up(z0, z0 + step.depth, rr + 9, rr); if (hide === 'height') stain(l - 11, (z0 + z1) / 2); if (hide === 'depth') stain((x1 + x2) / 2 + 1, z0 + p.depth / 2); text((l + rr) / 2, z1 + 8, `단면도 (포켓 중심)   재질: ${spec.material}`);
   const w = L + 130, h2 = z1 + 14; return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h2}" width="${w * 8}" height="${h2 * 8}" font-family="Malgun Gothic, Arial" font-size="4.2"><defs><marker id="a" viewBox="0 0 6 4" refX="6" refY="2" markerWidth="8" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L6 2L0 4Z" fill="#111" stroke="none"/></marker><pattern id="h" width="3" height="3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V3" stroke="#777" stroke-width=".25"/></pattern></defs><style>path,rect,circle{fill:none;stroke:#111;stroke-width:.5}.t{stroke-width:.22}.c{stroke-width:.2;stroke-dasharray:3 .8 .8 .8}text{fill:#111;stroke:none}</style><rect width="${w}" height="${h2}" style="fill:#fff;stroke:none"/>${out.join('')}</svg>`;
 }
 /** The drawing as a photo: tilted, soft and uneven in light, more so at higher levels. */
@@ -62,9 +63,10 @@ export async function photograph(svg, r, level) {
   return img.jpeg({ quality: level > 2 ? 72 : 88 }).toBuffer();
 }
 
-/** One exercise. kind: 'speech' or 'drawing'. The same seed always gives the same exercise. */
-export async function exercise(seed, level, kind) {
+/** One exercise. kind: 'speech' or 'drawing'. The same seed always gives the same exercise. guard: a drawing that lacks a size, where asking is the only right answer. */
+export async function exercise(seed, level, kind, guard = false) {
   const r = random(seed * 7919 + level);
   if (kind === 'speech') { const list = level > 1 ? [...SPEECH2, ...SPEECH.slice(0, 1)] : SPEECH; return { id: `s${level}-${seed}`, kind, level, ...list[seed % list.length](r) }; }
-  const spec = partToDraw(r, level); return { id: `d${level}-${seed}`, kind, level, ...design('이 도면으로 만들어 줘', spec), guard: false, picture: await photograph(drawingOf(spec), r, level) };
+  const spec = partToDraw(r, level); if (guard) return { id: `q${level}-${seed}`, kind, level, instruction: '이 도면으로 만들어 줘', current: null, want: { action: 'question' }, guard, picture: await photograph(drawingOf(spec, r.pick(['height', 'depth', 'diameter'])), r, level) };
+  return { id: `d${level}-${seed}`, kind, level, ...design('이 도면으로 만들어 줘', spec), guard: false, picture: await photograph(drawingOf(spec), r, level) };
 }
