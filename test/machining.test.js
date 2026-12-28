@@ -6,7 +6,7 @@ import path from 'node:path';
 import { makeProgram } from '../src/cam.js';
 import { buildPart } from '../src/cad.js';
 import { validateSpec } from '../src/spec.js';
-import { readProgram } from '../public/gcode.js';
+import { readProgram, toolTable } from '../public/gcode.js';
 import { Stock, heightsFromStl, compare } from '../public/cutsim.js';
 import { plate, flange } from './fixtures.js';
 
@@ -14,14 +14,19 @@ const exam = JSON.parse(await readFile(new URL('../examples/milling-7.json', imp
 for (const [name, spec] of Object.entries({ exam, plate, flange })) {
   test(`${name}: the G-code cuts exactly the FreeCAD part and never rapids through material`, async () => {
     assert.deepEqual(validateSpec(spec), []);
-    const p = makeProgram(spec, { number: 1 }), prog = readProgram(p.gcode), grid = new Stock(p.stock, 120_000); let rapid = 0;
-    for (const m of prog.moves) if (m.kind !== 'change' && m.tool) { const v = grid.cut(p.tools[m.tool - 1], { x: m.x0, y: m.y0, z: m.z0 }, { x: m.x1, y: m.y1, z: m.z1 }); if (m.kind === 'rapid') rapid += v; }
+    const p = makeProgram(spec, { number: 1 }), prog = readProgram(p.gcode), grid = new Stock(p.stock, 120_000), tools = toolTable(p.tools, prog.moves); let rapid = 0;
+    for (const m of prog.moves) if (m.kind !== 'change' && m.tool) { const v = grid.cut(tools.get(m.tool), { x: m.x0, y: m.y0, z: m.z0 }, { x: m.x1, y: m.y1, z: m.z1 }); if (m.kind === 'rapid') rapid += v; }
     assert.ok(rapid < 0.01, `rapid removed ${rapid} mm3`);
     const dir = await mkdtemp(path.join(os.tmpdir(), 'sky-')); await buildPart(spec, dir);
     const stl = await readFile(path.join(dir, 'part.stl')), c = compare(grid, heightsFromStl(stl.buffer.slice(stl.byteOffset, stl.byteOffset + stl.byteLength), grid, p.height), p.height, p.cones);
     assert.ok(c.overcut < 0.05 && c.leftover < 0.05, JSON.stringify(c));
   });
 }
+test('tools are found by their magazine number, and a missing one is named', () => {
+  const { moves } = readProgram('G90 G54\nT1 M6\nS900 M3\nG0 X0. Y0.\nM5\nT7 M6\nS900 M3\nG0 X5.\nM5\nM30');
+  assert.equal(toolTable([{ n: 1, d: 50 }, { n: 7, d: 8 }], moves).get(7).d, 8);
+  assert.throws(() => toolTable([{ n: 1 }, { n: 5 }], moves), /T7/); assert.throws(() => toolTable([{ n: 1 }, { n: 1 }, { n: 7 }], moves), /두 번/);
+});
 test('a program zeroed on the part corner cuts the same as one zeroed on its middle', () => {
   const run = (cx, cy) => {
     const grid = new Stock({ shape: 'box', length: 94, width: 54, top: 1, bottom: -38, cx, cy }, 60_000), prog = readProgram(`G94 G90 G54\nT1 M6\nS3000 M3\nG0 X${cx - 60}. Y${cy}.\nZ-2.\nG1 X${cx + 60}. F500\nG0 Z20.\nM5\nM30`);

@@ -1,6 +1,13 @@
 // Reads the program the way a control does and returns every machine movement with its time. Used by the simulator and the tests.
 export const RAPID = 24000, HOME_Z = 150, CHANGE_S = 5; // mm/min, mm, s
 
+/** Tools by their T number (magazine numbers may have gaps); every tool the program cuts with must be described. */
+export function toolTable(tools, moves) {
+  const byNumber = new Map(tools.map((t) => [t.n, t])); if (byNumber.size !== tools.length) throw new Error('같은 공구 번호가 두 번 있습니다');
+  for (const m of moves) if (m.tool && !byNumber.has(m.tool)) throw new Error(`${m.line + 1}행: T${m.tool} 공구 정보가 없습니다`);
+  return byNumber;
+}
+
 export function readProgram(text) {
   const moves = [], lines = text.split(/\r?\n/);
   const p = { x: 0, y: 0, z: HOME_Z }; let g = 0, rel = false, f = 0, s = 0, t = 0, next = 0, on = false, coolant = false, cycle = null, initial = 0, time = 0;

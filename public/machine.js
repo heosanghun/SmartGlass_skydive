@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from '/three/examples/jsm/environments/RoomEnvironment.js';
-import { readProgram, RAPID, CHANGE_S } from '/gcode.js';
+import { readProgram, toolTable, RAPID, CHANGE_S } from '/gcode.js';
 import { Stock, heightsFromStl, compare } from '/cutsim.js';
 import { makeMachine, makeTool, HOLDER } from '/machine-model.js';
 import { MachineSound } from '/machine-sound.js';
@@ -23,7 +23,7 @@ const fill = new THREE.DirectionalLight(0xbfd8ff, 0.7); fill.position.set(400, -
 new ResizeObserver(() => { const { clientWidth: w, clientHeight: h } = $('view'); renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }).observe($('view'));
 const sound = new MachineSound();
 
-let job = null, prog = null, grid = null, m = null, tools = [], stockMesh = null, tex = null, design = null, look = null, revShown = 0, live = null;
+let job = null, prog = null, grid = null, m = null, tools = new Map(), meshes = new Map(), stockMesh = null, tex = null, design = null, look = null, revShown = 0, live = null;
 let index = 0, time = 0, playing = false, speed = 10, cam = 'part', follow = 1, pos = { x: 0, y: 0, z: 150 }, tween = null, shownLine = -1, shownOp = -2, load = 0, finished = false, coolantOn = true;
 
 // ---------- workpiece: one vertex per grid cell, moved by the height texture on the GPU ----------
@@ -124,7 +124,7 @@ function advance(to, budget = Infinity) { // cuts everything between the current
   const t0 = performance.now(), { moves } = prog; let volume = 0;
   while (index < moves.length) {
     const v = moves[index], end = v.start + v.dur, t = Math.min(end, to), next = at(v, t);
-    if (v.kind !== 'change' && v.tool) volume += grid.cut(job.tools[v.tool - 1], pos, next);
+    if (v.kind !== 'change' && v.tool) volume += grid.cut(tools.get(v.tool), pos, next);
     pos = next; time = Math.max(time, t);
     if (end > to) break; index++;
     if (performance.now() - t0 > budget) break;
@@ -182,13 +182,13 @@ function frame(now) {
     let volume = 0; const cur = prog.moves[Math.min(index, prog.moves.length - 1)];
     if (playing) { const rate = cur.kind === 'change' ? Math.min(speed, CHANGE_S / 1.6) : cur.kind === 'rapid' ? Math.min(speed, 6) : speed; volume = advance(time + dt * rate, 12); if (index >= prog.moves.length) finish(); }
     const v = prog.moves[Math.min(index, prog.moves.length - 1)], change = v.kind === 'change' ? (time - v.start) / v.dur : -1;
-    const shown = change >= 0 && change < 0.5 ? (prog.moves[index - 1]?.tool ?? 0) : v.tool, tool = job.tools[shown - 1];
-    tools.forEach((g, i) => { g.visible = i === shown - 1; });
+    const shown = change >= 0 && change < 0.5 ? (prog.moves[index - 1]?.tool ?? 0) : v.tool, tool = tools.get(shown);
+    meshes.forEach((g, n) => { g.visible = n === shown; });
     // spindle nose: tool length changes with every tool, and the change happens at one fixed height
     const tip = pos.z + (tool ? tool.stick + HOLDER : 140), k = change < 0 ? 0 : change < 0.2 ? change / 0.2 : change > 0.8 ? (1 - change) / 0.2 : 1; noseZ = tip + (m.homeNose - tip) * k;
-    m.head.position.z = noseZ; if (tool) tools[shown - 1].position.z = -(tool.stick + HOLDER);
-    if (change >= 0) { const s = (a, b) => Math.min(1, Math.max(0, (change - a) / (b - a))), e = (x) => x * x * (3 - 2 * x); m.arm.rotation.z = Math.PI / 2 - (Math.PI / 2) * e(s(0.18, 0.34)) - Math.PI * e(s(0.42, 0.6)) - (Math.PI / 2) * e(s(0.7, 0.84)); m.arm.position.z = m.homeNose - 12 - 60 * (e(s(0.34, 0.42)) - e(s(0.6, 0.68))); m.drum.rotation.z = (v.tool / 16) * 2 * Math.PI * e(s(0, 0.4)) + ((v.tool - 1) / 16) * 2 * Math.PI * (1 - e(s(0, 0.4))); }
-    const turning = v.s > 0 && playing; if (turning) spinAngle -= dt * 34; if (tool) { const u = tools[shown - 1].userData; u.spin.rotation.z = spinAngle; u.blur.visible = turning; }
+    m.head.position.z = noseZ; if (tool) meshes.get(shown).position.z = -(tool.stick + HOLDER);
+    if (change >= 0) { const s = (a, b) => Math.min(1, Math.max(0, (change - a) / (b - a))), e = (x) => x * x * (3 - 2 * x); m.arm.rotation.z = Math.PI / 2 - (Math.PI / 2) * e(s(0.18, 0.34)) - Math.PI * e(s(0.42, 0.6)) - (Math.PI / 2) * e(s(0.7, 0.84)); m.arm.position.z = m.homeNose - 12 - 60 * (e(s(0.34, 0.42)) - e(s(0.6, 0.68))); const from = m.pocket(prog.moves[index - 1]?.tool), to = m.pocket(v.tool); m.drum.rotation.z = -((from + (to - from) * e(s(0, 0.4))) / 16) * 2 * Math.PI; }
+    const turning = v.s > 0 && playing; if (turning) spinAngle -= dt * 34; if (tool) { const u = meshes.get(shown).userData; u.spin.rotation.z = spinAngle; u.blur.visible = turning; }
     follow += ((cam === 'machine' ? 0 : 1) - follow) * Math.min(1, dt * 5);
     m.table.position.set(-pos.x, -pos.y, 0); m.root.position.set(pos.x * follow, pos.y * follow, 0);
     if (cam === 'tool' && !tween) { const d = new V(pos.x * 0.9, pos.y * 0.9, Math.max(-job.height, Math.min(8, pos.z))).sub(controls.target).multiplyScalar(Math.min(1, dt * 2.2)); controls.target.add(d); camera.position.add(d); }
@@ -216,8 +216,8 @@ async function open(rev, name) {
     const res = await fetch(`/api/program/${rev}`), next = await res.json(); if (!res.ok) throw new Error(next.error);
     const stl = await fetch(`/parts/${rev}/part.stl`).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null); if (revShown !== rev) return;
     if (m) { scene.remove(m.root); m.root.traverse((o) => { o.geometry?.dispose(); }); stockMesh.material.dispose(); tex.h.dispose(); tex.mark.dispose(); }
-    job = null; prog = readProgram(next.gcode); grid = new Stock(next.stock); design = stl && heightsFromStl(stl, grid, next.height);
-    m = makeMachine(next); scene.add(m.root); tools = next.tools.map((t) => { const g = makeTool(t); m.head.add(g); return g; }); job = next; makeStock(); makeParticles();
+    job = null; prog = readProgram(next.gcode); tools = toolTable(next.tools, prog.moves); grid = new Stock(next.stock); design = stl && heightsFromStl(stl, grid, next.height);
+    m = makeMachine(next); scene.add(m.root); meshes = new Map(next.tools.map((t) => { const g = makeTool(t); m.head.add(g); return [t.n, g]; })); job = next; makeStock(); makeParticles();
     index = 0; time = 0; finished = false; shownLine = -1; shownOp = -2; pos = { x: 0, y: 0, z: 150 }; $('result').hidden = true; $('empty').hidden = true; $('name').textContent = name;
     $('ops').replaceChildren(...next.ops.map((o) => { const li = document.createElement('li'); li.textContent = `T${o.tool} ${o.name}`; return li; }));
     $('warnings').replaceChildren(...next.warnings.map((w) => { const li = document.createElement('li'); li.textContent = w; return li; })); $('warnhead').textContent = `확인할 점 ${next.warnings.length}개`; $('download').href = `/parts/${rev}/program.nc`; $('download').download = `O${1000 + (rev % 9000)}.nc`;

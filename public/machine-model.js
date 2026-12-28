@@ -76,9 +76,10 @@ export function makeMachine(job) {
   // tool magazine and change arm
   const homeNose = 300, drum = new THREE.Group(); drum.position.set(-330 * k, back - 90, homeNose + 60);
   drum.add(cyl(150, 150, 26, MAT.paint, 20)); drum.add(cyl(60, 60, 34, MAT.accent, 18));
-  for (let i = 0; i < 16; i++) { const a = (i / 16) * 2 * Math.PI, t = job.tools[i], p = new THREE.Group(); p.position.set(Math.cos(a) * 124, Math.sin(a) * 124, 0); p.add(cyl(22, 22, 40, MAT.dark, 0)); if (t) p.add(cyl(18, 24, 24, MAT.steel, -24), cyl(Math.min(t.d / 2, 24), Math.min(t.d / 2, 24), t.stick, t.type === 'drill' ? MAT.gold : MAT.carbide, -24 - t.stick)); drum.add(p); }
+  const direct = job.tools.every((t) => t.n >= 1 && t.n <= 16), pocket = (n) => Math.max(0, direct ? (n || 1) - 1 : job.tools.findIndex((t) => t.n === n)); // tool n waits in pocket n while the numbers fit the 16 drawn
+  for (let i = 0; i < 16; i++) { const a = (i / 16) * 2 * Math.PI, t = job.tools.find((v) => pocket(v.n) === i), p = new THREE.Group(); p.position.set(Math.cos(a) * 124, Math.sin(a) * 124, 0); p.add(cyl(22, 22, 40, MAT.dark, 0)); if (t) p.add(cyl(18, 24, 24, MAT.steel, -24), cyl(Math.min(t.d / 2, 24), Math.min(t.d / 2, 24), t.stick, t.type === 'drill' ? MAT.gold : MAT.carbide, -24 - t.stick)); drum.add(p); }
   fixed.add(drum);
   const arm = new THREE.Group(); arm.position.set(-105, 0, homeNose - 12); arm.add(cyl(26, 26, 200, MAT.steel, 8), box(250, 34, 16, MAT.steel)); for (const s of [-1, 1]) { const c = new THREE.Mesh(new THREE.TorusGeometry(34, 7, 10, 24, Math.PI * 1.2), MAT.dark); c.position.x = s * 105; c.rotation.z = s > 0 ? Math.PI * 1.9 : Math.PI * 0.9; arm.add(c); }
   arm.rotation.z = Math.PI / 2; fixed.add(arm);
-  return { root, table, head, fixed, drum, arm, nozzles, homeNose, tableTop: top, tableSize: [tw, td], scale: k };
+  return { root, table, head, fixed, pocket, drum, arm, nozzles, homeNose, tableTop: top, tableSize: [tw, td], scale: k };
 }
