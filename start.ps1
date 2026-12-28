@@ -15,7 +15,8 @@ foreach ($d in $devices) {
     $tablet = (adb -s $d shell getprop ro.build.characteristics) -match 'tablet'
     $page = if ($tablet) { '/' } else { '/voice' }
     Write-Host ("{0}: http://localhost:{1}{2}" -f (adb -s $d shell getprop ro.product.model), $port, $page)
-    if (-not $NoOpen) { adb -s $d shell am start -a android.intent.action.VIEW -d "http://localhost:$port$page" com.android.chrome | Out-Null }
+    if (-not $NoOpen -and (adb -s $d shell pm list packages kr.smartglass.skydive)) { adb -s $d shell am start -n kr.smartglass.skydive/.MainActivity | Out-Null }
+    elseif (-not $NoOpen) { adb -s $d shell am start -a android.intent.action.VIEW -d "http://localhost:$port$page" com.android.chrome | Out-Null }
 }
 
 if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { Write-Host '서버가 이미 켜져 있습니다.'; return }

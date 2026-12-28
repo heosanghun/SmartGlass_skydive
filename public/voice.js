@@ -1,18 +1,28 @@
 import { afterCall } from '/wake.js';
 const $ = (id) => document.getElementById(id);
-const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+// In the tablet app "Skydive" is the app itself: it listens through the glasses microphone and answers through the glasses.
+const app = window.Skydive ?? null; let turn = 0, current = null, spoken = null;
+class AppRecognition { start() { current = this; app.listen(++turn); } stop() { app.stop(); } abort() { app.abort(); } }
+window.skydiveEvent = (id, type, value) => {
+  if (type === 'spoken') return spoken?.();
+  if (type === 'mic') { if ($('mic')) $('mic').textContent = value; return; }
+  const r = current; if (!r || id !== turn) return;
+  if (type === 'start') r.onstart?.(); else if (type === 'speech') r.onspeechstart?.(); else if (type === 'text') r.onresult?.({ results: [[{ transcript: value }]] }); else if (type === 'error') r.onerror?.({ error: value });
+  else if (type === 'end') { current = null; r.onend?.(); }
+};
+const Recognition = app ? AppRecognition : window.SpeechRecognition ?? window.webkitSpeechRecognition;
 const TALK_MS = 60_000; // after an instruction or a bare "클로드", the conversation stays open and needs no name
 let listening = null, sending = false, speaking = false, always = false, openUntil = 0, retry = 0, lock = null, touched = 0;
 let sound = localStorage.getItem('sound') !== 'off', free = localStorage.getItem('free') === 'on'; // free: no name needed at all
 
 function speak(text) {
   return new Promise((done) => {
-    if (!window.speechSynthesis || !sound) return done();
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text); u.lang = 'ko-KR';
-    const finish = () => { clearTimeout(timer); speaking = false; done(); };
+    if (!(app || window.speechSynthesis) || !sound) return done();
+    if (!app) speechSynthesis.cancel();
+    const finish = () => { clearTimeout(timer); speaking = false; spoken = null; done(); };
     const timer = setTimeout(finish, 3000 + text.length * 250); // some phones never report the end
-    speaking = true; u.onend = u.onerror = finish; speechSynthesis.speak(u);
+    speaking = true; if (app) { spoken = finish; app.speak(text); return; }
+    const u = new SpeechSynthesisUtterance(text); u.lang = 'ko-KR'; u.onend = u.onerror = finish; speechSynthesis.speak(u);
   });
 }
 async function send(text) {
@@ -88,13 +98,13 @@ async function setAlways(on) {
 if (!Recognition) { $('talk').disabled = $('always').disabled = true; $('answer').textContent = '이 브라우저는 음성 인식을 지원하지 않습니다. 크롬으로 열거나 글로 지시해 주세요.'; }
 $('talk').onclick = () => {
   if (listening) return listening.stop();
-  window.speechSynthesis?.cancel(); $('heard').textContent = ''; $('answer').textContent = ''; listen();
+  app?.hush(); window.speechSynthesis?.cancel(); $('heard').textContent = ''; $('answer').textContent = ''; listen();
 };
-$('always').onclick = () => { $('answer').textContent = ''; setAlways(!always); };
+$('always').onclick = () => { $('answer').textContent = ''; if (app) localStorage.setItem('always', always ? 'off' : 'on'); setAlways(!always); };
 // Chrome cannot listen in the background: say so by switching off when the page is hidden.
-document.addEventListener('visibilitychange', () => { if (document.hidden && always) { setAlways(false); $('answer').textContent = '화면을 벗어나 듣기를 멈췄습니다.'; } });
+document.addEventListener('visibilitychange', () => { if (app) return setAlways(!document.hidden && localStorage.getItem('always') !== 'off'); if (document.hidden && always) { setAlways(false); $('answer').textContent = '화면을 벗어나 듣기를 멈췄습니다.'; } });
 const showSound = () => { $('sound').setAttribute('aria-pressed', sound); $('sound').textContent = sound ? '답변 소리 켜짐' : '답변 소리 꺼짐'; };
 $('free').onclick = () => { free = !free; localStorage.setItem('free', free ? 'on' : 'off'); label(); };
-$('sound').onclick = () => { sound = !sound; localStorage.setItem('sound', sound ? 'on' : 'off'); if (!sound) window.speechSynthesis?.cancel(); showSound(); };
+$('sound').onclick = () => { sound = !sound; localStorage.setItem('sound', sound ? 'on' : 'off'); if (!sound) { app?.hush(); window.speechSynthesis?.cancel(); } showSound(); };
 $('form').onsubmit = (e) => { e.preventDefault(); const t = $('text').value.trim(); $('text').value = ''; send(t); };
-showSound(); label();
+showSound(); label(); if (app && localStorage.getItem('always') !== 'off') setAlways(true); // the app listens from the start

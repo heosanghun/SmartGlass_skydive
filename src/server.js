@@ -8,25 +8,30 @@ import { readProgram } from '../public/gcode.js';
 import { buildPart as realBuild } from './cad.js';
 import { makeProgram } from './cam.js';
 import { interpret as realInterpret } from './interpret.js';
+import { examine as realExamine, hasOriginal, lookFiles, MEDIA_PATH, receive } from './media.js';
 import { validateSpec, VIEWS } from './spec.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.stl': 'model/stl', '.step': 'application/step' };
-const CSP = "default-src 'self'; script-src 'self' 'sha256-IMPORTMAP'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
-const PAGES = { '/': 'tablet.html', '/machine': 'machine.html', '/voice': 'voice.html' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.json': 'application/json', '.stl': 'model/stl', '.step': 'application/step' };
+const CSP = "default-src 'self'; script-src 'self' 'sha256-IMPORTMAP'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
+const PAGES = { '/': 'tablet.html', '/machine': 'machine.html', '/voice': 'voice.html', '/app': 'app.html' };
+const ABOUT_PHOTO = /사진|영상|동영상|찍은|찍었|촬영|이\s?도면|보이는|이거|이것|이대로/, PHOTO_MS = 60 * 60_000;
 
-export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, remote = null } = {}) {
+export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, examine = realExamine, remote = null } = {}) {
   await mkdir(dataDir, { recursive: true });
   const statePath = path.join(dataDir, 'state.json');
   let state = { revisions: [], current: 0, approved: null, log: [] };
   try { state = JSON.parse(await readFile(statePath, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   for (const r of state.revisions) r.spec.cavities ??= []; // drawings saved before free-form pockets existed
+  state.media ??= [];
+  const mediaDir = path.join(dataDir, 'media'), looking = new Set(); let queue = Promise.resolve();
   let busy = null, look = { seq: 0, command: null }; // look: the last voice request about the tablet picture, not saved
   const listeners = new Set();
   const revDir = (rev) => path.join(dataDir, `r${String(rev).padStart(4, '0')}`);
-  const view = () => ({ ...state, log: state.log.slice(-40), busy, look });
+  const view = () => ({ ...state, log: state.log.slice(-40), media: state.media.slice(-12), looking: looking.size, busy, look });
   const publish = () => { const msg = `data: ${JSON.stringify(view())}\n\n`; for (const r of listeners) r.write(msg); };
-  const save = async () => { await writeFile(`${statePath}.tmp`, JSON.stringify(state)); await rename(`${statePath}.tmp`, statePath); };
+  let saving = Promise.resolve(); // one write at a time: photos and instructions finish independently
+  const save = () => (saving = saving.catch(() => {}).then(async () => { await writeFile(`${statePath}.tmp`, JSON.stringify(state)); await rename(`${statePath}.tmp`, statePath); }));
   const say = (who, text, kind = 'info') => { state.log.push({ at: new Date().toISOString(), who, text, kind }); state.log = state.log.slice(-200); };
   const finish = async () => { busy = null; await save(); publish(); };
 
@@ -52,7 +57,9 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     busy = '클로드가 지시를 해석하는 중'; say('operator', text); publish();
     try {
       const shown = state.revisions.find((r) => r.rev === state.current), current = shown?.spec ?? null;
-      const answer = await interpret(text, current, recent);
+      const last = state.media.findLast((m) => m.note), fresh = last && Date.now() - Date.parse(last.at) < PHOTO_MS;
+      const photo = fresh ? { note: last.note, files: ABOUT_PHOTO.test(text) ? await lookFiles(mediaDir, last.id) : [] } : null;
+      const answer = await interpret(text, current, recent, photo);
       if (answer.action === 'view' && answer.view === 'example') return await example();
       if (answer.action === 'view' && VIEWS.includes(answer.view)) {
         if (!current) { const reply = '아직 볼 도면이 없습니다. 만들 부품을 먼저 말해 주세요.'; say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
@@ -74,6 +81,23 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message };
     } finally { await finish(); }
   }
+
+  // Photos are looked at one after another, beside the voice commands: a photo never blocks an instruction.
+  async function addMedia({ id, kind, at }) {
+    if (typeof id !== 'string' || !MEDIA_PATH.test(`/api/media/${id}/look-1.jpg`) || !['photo', 'video'].includes(kind) || !Number.isFinite(Date.parse(at))) return [400, { error: '잘못된 요청입니다' }];
+    if (looking.has(id) || state.media.some((m) => m.id === id && m.note)) return [200, { ok: true, known: true }];
+    const original = await hasOriginal(mediaDir, id, kind), files = await lookFiles(mediaDir, id); if (!original || !files.length) return [409, { error: '사진이 아직 다 오지 않았습니다' }];
+    const entry = { id, kind, at: new Date(at).toISOString(), original, looks: files.length, note: null, error: null };
+    state.media = [...state.media.filter((m) => m.id !== id), entry].slice(-200); looking.add(id); await save(); publish();
+    queue = queue.then(async () => {
+      try { entry.note = await examine(files, entry); say('claude', `${kind === 'video' ? '영상' : '사진'}을 봤습니다. ${entry.note.summary}`, 'photo'); }
+      catch (e) { entry.error = e.message; say('system', `사진을 보지 못했습니다. ${e.message}`, 'error'); }
+      looking.delete(id); await save(); publish();
+    }).catch(console.error);
+    return [200, { ok: true }];
+  }
+
+  for (const m of state.media.filter((v) => !v.note && !v.error)) addMedia(m).catch(console.error); // the server stopped while looking at these
 
   async function approve(rev) {
     if (rev !== state.current || !state.revisions.length) return [409, { error: '화면의 도면이 최신이 아닙니다. 다시 확인해 주세요.' }];
@@ -106,10 +130,13 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     if (!local && !(remote?.host && remote.login && host === remote.host && req.headers['tailscale-user-login'] === remote.login)) return json(res, 403, { error: 'forbidden' });
     const { pathname } = new URL(req.url, 'http://localhost');
     try {
+      const upload = MEDIA_PATH.exec(pathname);
+      if (req.method === 'PUT') return upload ? json(res, ...(await receive(mediaDir, upload[1], upload[2], req))) : json(res, 404, { error: 'not found' });
       if (req.method === 'POST') {
         if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'json only' });
         let input;
         try { input = await body(req); } catch { return json(res, 400, { error: '잘못된 요청입니다' }); }
+        if (pathname === '/api/media') return json(res, ...(await addMedia(input)));
         if (busy) return json(res, 409, { error: '앞선 지시를 처리하는 중입니다' });
         if (pathname === '/api/command') {
           const text = typeof input.text === 'string' ? input.text.trim() : '';
@@ -133,6 +160,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
         listeners.add(res); req.on('close', () => listeners.delete(res));
         return;
       }
+      if (upload?.[2].startsWith('look')) return sendFile(res, path.join(mediaDir, upload[1], upload[2]));
       const wanted = /^\/(?:api\/program\/(\d{1,6})|parts\/(\d{1,6})\/program\.nc)$/.exec(pathname);
       if (wanted) {
         const r = state.revisions.find((v) => v.rev === Number(wanted[1] ?? wanted[2])); if (!r) return json(res, 404, { error: '없는 도면입니다' });
@@ -148,7 +176,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
         const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
         return sendFile(res, path.join(ROOT, 'public', PAGES[pathname]), { 'content-security-policy': CSP.replace('IMPORTMAP', createHash('sha256').update(map).digest('base64')) });
       }
-      const asset = /^\/((?:tablet|voice|wake|gcode|cutsim|machine(?:-model|-sound)?)\.js|(?:style|machine)\.css)$/.exec(pathname);
+      const asset = /^\/((?:tablet|voice|app|wake|gcode|cutsim|machine(?:-model|-sound)?)\.js|(?:style|machine)\.css)$/.exec(pathname);
       if (asset) return sendFile(res, path.join(ROOT, 'public', asset[1]));
       return json(res, 404, { error: 'not found' });
     } catch (e) {
