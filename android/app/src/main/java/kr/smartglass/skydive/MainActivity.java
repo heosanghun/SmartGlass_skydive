@@ -114,12 +114,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void stop() { main.post(() -> ears.stop()); }
         @JavascriptInterface public void abort() { main.post(() -> ears.abort()); }
         @JavascriptInterface public void hush() { main.post(() -> voice.stop()); }
+        /** One step up or down; returns the new loudness in percent. */
+        @JavascriptInterface public int louder(boolean up) {
+            float v = prefs.getFloat("loudness", 1f); v = Math.max(0.1f, Math.min(1f, up ? v / 0.6f : v * 0.6f)); prefs.edit().putFloat("loudness", v).apply(); return Math.round(v * 100);
+        }
         @JavascriptInterface public void speak(String text) {
             main.post(() -> {
                 if (!voiceReady) { spoken(); return; }
                 ears.mute(true); // the glasses must not hear the answer as an instruction
                 voice.setAudioAttributes(new AudioAttributes.Builder().setUsage(ears.onGlasses() ? AudioAttributes.USAGE_VOICE_COMMUNICATION : AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-                if (voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, "answer") != TextToSpeech.SUCCESS) spoken();
+                Bundle how = new Bundle(); how.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, prefs.getFloat("loudness", 1f));
+                if (voice.speak(text, TextToSpeech.QUEUE_FLUSH, how, "answer") != TextToSpeech.SUCCESS) spoken();
             });
         }
     }

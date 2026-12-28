@@ -6,3 +6,14 @@ export function afterCall(text) {
   const m = CALL.exec(text);
   return m ? text.slice(m[0].length).trim() : null;
 }
+
+/** "음성 볼륨을 조금 낮게": how to change the loudness of the spoken answer, or null when the sentence is about something else. */
+export function loudness(text) {
+  if (!/볼륨|음량|목소리|(답변|대답|음성|말)\s?소리|^\s*소리/.test(text) || /기계|절삭|가공/.test(text)) return null;
+  if (/꺼|끄|없애|음소거/.test(text)) return 'off'; if (/켜/.test(text)) return 'on';
+  const down = /낮|줄|작|조용/.test(text), up = /높|올|크게|키워|키우|크[면은]/.test(text);
+  return down === up ? null : down ? 'down' : 'up';
+}
+
+/** The recogniser ends at a short pause. "회전을" or "360도" is only the first half of a sentence: worth listening on for a moment. */
+export const unfinished = (text) => /(?:[가-힣0-9]|\s)(?:을|를|은|는|이|가|에|에서|으로|로|도|과|와|하고|좀|조금|에다|까지|부터|밀리|파이)\s*$/.test(text) && !/(?:줘|주세요|해|요|다|까)\s*$/.test(text);

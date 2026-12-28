@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { afterCall } from '../public/wake.js';
+import { afterCall, loudness, unfinished } from '../public/wake.js';
 
 test('only speech addressed to Claude is an instruction', () => {
   assert.equal(afterCall('클로드 구멍을 8파이로 바꿔줘'), '구멍을 8파이로 바꿔줘');
@@ -8,4 +8,13 @@ test('only speech addressed to Claude is an instruction', () => {
   assert.equal(afterCall('헤이 클라우드 위에서 보여줘'), '위에서 보여줘');
   assert.equal(afterCall('클로드'), '');
   for (const s of ['구멍을 바꿔줘', '어제 클로드 써 봤어?', '클로드는 좋더라', '클라우드에 올려', '']) assert.equal(afterCall(s), null, s);
+});
+
+test('the answer can be made quieter or louder by voice, without touching other requests', () => {
+  assert.equal(loudness('음성 볼륨을 조금 낮게'), 'down'); assert.equal(loudness('소리 좀 줄여 줘'), 'down'); assert.equal(loudness('볼륨 올려'), 'up'); assert.equal(loudness('답변 소리 꺼 줘'), 'off');
+  for (const s of ['구멍을 크게 해 줘', '기계 소리 줄여 줘', '깊이를 낮게', '볼륨']) assert.equal(loudness(s), null, s);
+});
+test('a sentence cut at a pause is recognised as unfinished', () => {
+  for (const s of ['회전을', '클로드 360도', '음성 볼륨을 조금', '두께를 10으로']) assert.ok(unfinished(s), s);
+  for (const s of ['돌려줘', '위에서 보여 줘', '클로드', '멈춰', '구멍을 바꿔 주세요']) assert.ok(!unfinished(s), s);
 });

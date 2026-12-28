@@ -1,4 +1,4 @@
-import { afterCall } from '/wake.js';
+import { afterCall, loudness, unfinished } from '/wake.js';
 const $ = (id) => document.getElementById(id);
 // In the tablet app "Skydive" is the app itself: it listens through the glasses microphone and answers through the glasses.
 const app = window.Skydive ?? null; let turn = 0, current = null, spoken = null;
@@ -12,7 +12,7 @@ window.skydiveEvent = (id, type, value) => {
 };
 const Recognition = app ? AppRecognition : window.SpeechRecognition ?? window.webkitSpeechRecognition;
 const TALK_MS = 60_000; // after an instruction or a bare "클로드", the conversation stays open and needs no name
-let listening = null, sending = false, speaking = false, always = false, openUntil = 0, retry = 0, lock = null, touched = 0;
+let listening = null, sending = false, speaking = false, always = false, openUntil = 0, retry = 0, lock = null, touched = 0, begun = ''; // begun: the first half of a sentence cut at a pause
 let sound = localStorage.getItem('sound') !== 'off', free = localStorage.getItem('free') === 'on'; // free: no name needed at all
 
 function speak(text) {
@@ -25,8 +25,15 @@ function speak(text) {
     const u = new SpeechSynthesisUtterance(text); u.lang = 'ko-KR'; u.onend = u.onerror = finish; speechSynthesis.speak(u);
   });
 }
+async function setLoudness(text, change) {
+  $('heard').textContent = text;
+  if (change === 'on' || change === 'off') { sound = change === 'on'; localStorage.setItem('sound', change); showSound(); $('answer').textContent = sound ? '답변 소리를 켰습니다.' : '답변 소리를 껐습니다.'; }
+  else { const percent = app.louder(change === 'up'); $('answer').textContent = `답변 소리를 ${change === 'up' ? '키웠' : '줄였'}습니다. ${percent}퍼센트입니다.`; }
+  sending = true; await speak($('answer').textContent); sending = false; openUntil = Date.now() + TALK_MS; hint();
+}
 async function send(text) {
   if (sending || !text) return;
+  const change = app?.louder && loudness(text); if (change) return setLoudness(text, change);
   sending = true; $('talk').disabled = true; $('heard').textContent = text; $('answer').textContent = '클로드가 작업하는 중';
   try {
     const res = await fetch('/api/command', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
@@ -53,17 +60,20 @@ const label = () => {
 function listen() {
   if (listening) return;
   touched = Date.now();
-  const r = listening = new Recognition(), open = always; let text = '', error = '';
+  const r = listening = new Recognition(), open = always, before = begun; begun = ''; let text = '', error = '', ended = false;
+  if (before) setTimeout(() => { if (listening === r && !text) r.abort(); }, 2500); // nothing followed: take what was said
+  r.finish = () => { ended = true; r.stop(); };
   r.lang = 'ko-KR'; r.interimResults = true;
   r.onstart = r.onspeechstart = () => { touched = Date.now(); };
-  r.onresult = (e) => { retry = 0; touched = Date.now(); text = [...e.results].map((x) => x[0].transcript).join(''); $('heard').textContent = text; };
+  r.onresult = (e) => { retry = 0; touched = Date.now(); text = [...e.results].map((x) => x[0].transcript).join(''); $('heard').textContent = `${before} ${text}`.trim(); };
   r.onerror = (e) => { error = e.error; };
   r.onend = async () => {
     if (listening !== r) return; // the watchdog already replaced this one
     listening = null; label();
-    text = text.trim();
+    text = text.trim(); const more = !!text; if (before) { text = `${before} ${text}`.trim(); if (error === 'aborted' || error === 'no-speech') error = ''; }
     if (error === 'not-allowed' || error === 'service-not-allowed') { setAlways(false); $('answer').textContent = '마이크 사용을 허용해 주세요.'; return; }
     if (open && !always) return; // switched off mid-sentence: drop what was overheard
+    if (more && !ended && unfinished(text)) { begun = text; $('heard').textContent = `${text} …`; return listen(); }
     if (!always) {
       if (text) return send(text);
       if (error !== 'aborted') $('answer').textContent = { network: '음성 인식에 인터넷이 필요합니다.' }[error] ?? '말소리가 들리지 않았습니다.';
@@ -92,12 +102,12 @@ async function setAlways(on) {
     $('heard').textContent = ''; $('answer').textContent = '예: 클로드, 구멍을 8파이로 바꿔줘';
     try { lock = await navigator.wakeLock?.request('screen'); } catch { lock = null; }
     if (always) listen(); else lock?.release();
-  } else { listening?.abort(); lock?.release(); lock = null; }
+  } else { begun = ''; listening?.abort(); lock?.release(); lock = null; }
   label();
 }
 if (!Recognition) { $('talk').disabled = $('always').disabled = true; $('answer').textContent = '이 브라우저는 음성 인식을 지원하지 않습니다. 크롬으로 열거나 글로 지시해 주세요.'; }
 $('talk').onclick = () => {
-  if (listening) return listening.stop();
+  if (listening) return listening.finish();
   app?.hush(); window.speechSynthesis?.cancel(); $('heard').textContent = ''; $('answer').textContent = ''; listen();
 };
 $('always').onclick = () => { $('answer').textContent = ''; if (app) localStorage.setItem('always', always ? 'off' : 'on'); setAlways(!always); };
