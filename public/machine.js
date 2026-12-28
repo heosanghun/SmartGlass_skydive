@@ -93,7 +93,7 @@ function moveChips(dt) {
   const [tw, td] = m.tableSize, { length: L, width: W, bottom } = job.stock, jaw = -(job.height + 1.5); let any = false;
   chips.list.forEach((c, i) => {
     if (!c.on) return; any = true; c.v.z -= 2400 * dt; c.v.multiplyScalar(1 - 0.9 * dt); c.p.addScaledVector(c.v, dt); c.r.addScaledVector(c.w, dt);
-    const { x, y } = c.p; let floor = Math.abs(x) < tw / 2 && Math.abs(y) < td / 2 ? m.tableTop : m.tableTop - 320, top = surface(x, y), wash = false;
+    const x = c.p.x - (job.stock.cx ?? 0), y = c.p.y - (job.stock.cy ?? 0); let floor = Math.abs(x) < tw / 2 && Math.abs(y) < td / 2 ? m.tableTop : m.tableTop - 320, top = surface(c.p.x, c.p.y), wash = false;
     if (top > bottom + 0.5) { floor = top; wash = true; } else if (Math.abs(x) < Math.max(55, L * 0.46) && Math.abs(y) < W / 2 + 48) { floor = Math.abs(y) > W / 2 ? jaw : bottom - 12; }
     if (c.p.z <= floor + 0.5) { c.p.z = floor + 0.5; if (wash || (floor === jaw && Math.random() < 0.8)) { const l = Math.hypot(x, y) || 1; c.v.set((x / l) * (120 + Math.random() * 160), (y / l) * (120 + Math.random() * 160), 130 + Math.random() * 120); } else c.on = false; }
     tmp.position.copy(c.p); tmp.rotation.set(c.r.x, c.r.y, c.r.z); tmp.scale.setScalar(c.s); tmp.updateMatrix(); chips.mesh.setMatrixAt(i, tmp.matrix);
@@ -152,13 +152,14 @@ function finish() {
 }
 
 // ---------- camera ----------
+const middle = (z) => new V(job.stock.cx ?? 0, job.stock.cy ?? 0, z);
 const size = () => Math.max(60, Math.hypot(job.stock.length, job.stock.width, job.height));
 function flyTo(target, offset) { tween = { t: 0, a: camera.position.clone(), b: target.clone().add(offset), ta: controls.target.clone(), tb: target.clone() }; }
 function view(name) {
   cam = name; const s = size(), k = 1 / Math.min(1, camera.aspect * 0.8);
   document.querySelectorAll('[data-cam]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.cam === name));
-  if (name === 'part') flyTo(new V(0, 0, -job.height / 2), new V(-0.95, -1.75, 1.45).multiplyScalar(s * k));
-  else if (name === 'tool') flyTo(new V(0, 0, 0), new V(-0.5, -0.95, 0.85).multiplyScalar(Math.max(75, s * 0.95) * k));
+  if (name === 'part') flyTo(middle(-job.height / 2), new V(-0.95, -1.75, 1.45).multiplyScalar(s * k));
+  else if (name === 'tool') flyTo(middle(0), new V(-0.5, -0.95, 0.85).multiplyScalar(Math.max(75, s * 0.95) * k));
   else flyTo(new V(0, 60, 20), new V(-620, -1330, 520).multiplyScalar(m.scale * Math.max(1, k * 0.9)));
 }
 const SIDES = { front: [0, -1, 0.12], back: [0, 1, 0.5], left: [-1, 0, 0.12], right: [1, 0, 0.12], top: [0, -0.01, 1], bottom: [0, -1, 0.1] };
@@ -168,7 +169,7 @@ function command(c) {
   else if (c === 'stop') { controls.autoRotate = false; setPlaying(false); } else if (c === 'spin') controls.autoRotate = true;
   else if (c === 'faster' || c === 'slower') bump(c === 'faster' ? 1 : -1); else if (c === 'finish') seek(prog.seconds);
   else if (c === 'zoom_in' || c === 'zoom_out') flyTo(controls.target, camera.position.clone().sub(controls.target).multiplyScalar(c === 'zoom_in' ? 0.65 : 1.5));
-  else if (c === 'iso') view('part'); else if (SIDES[c]) { cam = 'part'; flyTo(new V(0, 0, -job.height / 2), new V(...SIDES[c]).multiplyScalar(size() * 2.1)); }
+  else if (c === 'iso') view('part'); else if (SIDES[c]) { cam = 'part'; flyTo(middle(-job.height / 2), new V(...SIDES[c]).multiplyScalar(size() * 2.1)); }
 }
 const bump = (d) => setSpeed(SPEEDS[Math.min(SPEEDS.length - 1, Math.max(0, SPEEDS.indexOf(speed) + d))]);
 

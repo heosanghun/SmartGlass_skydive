@@ -62,6 +62,7 @@ export function makeMachine(job) {
     const r = stock.length / 2; table.add(cyl(r + 58, r + 58, viseH - 6, MAT.iron, top)); table.add(cyl(r + 52, r + 52, 3, MAT.steel, top + viseH - 6));
     for (let i = 0; i < 3; i++) { const j = new THREE.Group(); j.rotation.z = (i / 3) * 2 * Math.PI + Math.PI / 2; const h = jawTop - (seat - 4); j.add(box(46, 24, h, MAT.steel, r + 23, 0, seat - 4 + h / 2), box(24, 24, 8, MAT.dark, r + 38, 0, jawTop - 3)); table.add(j); }
   }
+  for (const o of table.children) { o.position.x += stock.cx ?? 0; o.position.y += stock.cy ?? 0; } // the part sits in the middle of the table wherever the program zero is
   // spindle head: local z=0 is the spindle nose
   head.add(cyl(44, 52, 34, MAT.steel, 0), cyl(66, 66, 50, MAT.dark, 34), box(210, 300, 330, MAT.paint, 0, 70, 84 + 165), box(212, 6, 26, MAT.accent, 0, -82, 130), box(150, 190, 190, MAT.dark, 0, 60, 84 + 330 + 95));
   const nozzles = []; for (const a of [-2.5, -0.64]) { const x = Math.cos(a) * 58, y = Math.sin(a) * 58; for (let i = 0; i < 6; i++) { const s = new THREE.Mesh(new THREE.SphereGeometry(6.4 - i * 0.5, 14, 10), i % 2 ? MAT.hose : MAT.dark); s.position.set(x * (1 - i * 0.045), y * (1 - i * 0.045), 26 - i * 9); s.castShadow = true; head.add(s); } nozzles.push(new THREE.Vector3(x * 0.76, y * 0.76, -24)); }

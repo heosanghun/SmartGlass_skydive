@@ -5,17 +5,17 @@ export const profile = (tool, r) => tool.type === 'ball' ? tool.d / 2 - Math.sqr
 export class Stock {
   constructor(stock, cells = 260_000) {
     this.stock = stock;
-    const { length: L, width: W, top, bottom } = stock;
+    const { length: L, width: W, cx = 0, cy = 0 } = stock; // cx, cy: where the middle of the stock is in program coordinates
     this.cell = Math.max(0.1, Math.sqrt((L * W) / cells));
     this.nx = Math.ceil(L / this.cell) + 5; this.ny = Math.ceil(W / this.cell) + 5;
-    this.x0 = (-(this.nx - 1) * this.cell) / 2; this.y0 = (-(this.ny - 1) * this.cell) / 2;
+    this.x0 = cx - ((this.nx - 1) * this.cell) / 2; this.y0 = cy - ((this.ny - 1) * this.cell) / 2;
     this.h = new Float32Array(this.nx * this.ny); this.mark = new Uint8Array(this.nx * this.ny * 4); // mark: offset from the cutter centre / R, cut flag, R * 4
     this.reset();
   }
   reset() {
-    const { shape, length: L, width: W, top, bottom } = this.stock;
+    const { shape, length: L, width: W, top, bottom, cx = 0, cy = 0 } = this.stock;
     for (let j = 0, k = 0; j < this.ny; j++) for (let i = 0; i < this.nx; i++, k++) {
-      const x = this.x0 + i * this.cell, y = this.y0 + j * this.cell, r = Math.hypot(x, y);
+      const x = this.x0 + i * this.cell - cx, y = this.y0 + j * this.cell - cy, r = Math.hypot(x, y);
       const inside = shape === 'box' ? Math.abs(x) <= L / 2 && Math.abs(y) <= W / 2 : r <= L / 2;
       this.h[k] = inside ? top : bottom;
       let dx = 0, dy = 0; // pretend a tool outside made the raw side faces, so they light correctly

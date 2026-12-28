@@ -44,7 +44,7 @@ export function readProgram(text) {
       if (c <= 3) { g = c; cycle = null; } else if (c === 90) rel = false; else if (c === 91) rel = true; else if (c === 28) home = true;
       else if (c === 80) cycle = null; else if (c === 98 || c === 99) back = c;
       else if (c === 81 || c === 83) { cycle = { g: c }; initial = p.z; }
-      else if (![17, 21, 40, 43, 49, 54].includes(c)) throw new Error(`${i + 1}행: 지원하지 않는 G${c}`);
+      else if (![17, 21, 40, 43, 49, 54, 94].includes(c)) throw new Error(`${i + 1}행: 지원하지 않는 G${c}`);
     }
     for (const m of ms) {
       if (m === 6) { if (on) throw new Error(`${i + 1}행: 주축이 도는 채 공구를 바꿉니다`); t = next; push('change', i, { ...p }, CHANGE_S); }

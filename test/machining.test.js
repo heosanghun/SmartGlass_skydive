@@ -22,6 +22,14 @@ for (const [name, spec] of Object.entries({ exam, plate, flange })) {
     assert.ok(c.overcut < 0.05 && c.leftover < 0.05, JSON.stringify(c));
   });
 }
+test('a program zeroed on the part corner cuts the same as one zeroed on its middle', () => {
+  const run = (cx, cy) => {
+    const grid = new Stock({ shape: 'box', length: 94, width: 54, top: 1, bottom: -38, cx, cy }, 60_000), prog = readProgram(`G94 G90 G54\nT1 M6\nS3000 M3\nG0 X${cx - 60}. Y${cy}.\nZ-2.\nG1 X${cx + 60}. F500\nG0 Z20.\nM5\nM30`);
+    for (const m of prog.moves) if (m.tool && m.kind !== 'change') grid.cut({ type: 'end', d: 12 }, { x: m.x0, y: m.y0, z: m.z0 }, { x: m.x1, y: m.y1, z: m.z1 });
+    return grid;
+  };
+  const a = run(0, 0), b = run(45, 25); assert.ok(a.removed > 3000); assert.ok(Math.abs(a.removed - b.removed) < 1); assert.deepEqual(a.h, b.h);
+});
 test('a program that would cut without feed or spindle is refused', () => {
   assert.throws(() => readProgram('%\nO1\nG90 G54\nT1 M6\nG0 X0. Y0.\nG1 X10.\n%'));
 });
