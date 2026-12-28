@@ -1,0 +1,64 @@
+// The judge of the learning loop. It only calculates: no model has a say in what counts as right.
+import { makeProgram } from '../cam.js';
+import { Region } from '../region.js';
+import { validateSpec } from '../spec.js';
+import { readProgram, toolTable } from '../../public/gcode.js';
+import { compare, Stock } from '../../public/cutsim.js';
+
+const PASS = 0.97;
+
+/** Height of the finished top at (x, y): 0 = untouched top, -height = no material. Same rules as cad/build_part.py. */
+export function surface(spec) {
+  const { base: b, holes, pockets, cavities = [], corners: c } = spec, H = b.height, box = b.shape === 'box', hx = b.length / 2, hy = b.width / 2, R = b.diameter / 2, areas = cavities.map((v) => ({ r: new Region(v), z: -v.depth }));
+  const features = [
+    ...holes.map((h, i) => { const r = Math.max(h.diameter, h.cbore_diameter) / 2, deep = h.depth ? -h.depth : -H; return { name: `${i + 1}번 구멍`, z: (x, y) => { const d = Math.hypot(x - h.x, y - h.y); return d < h.diameter / 2 ? deep : d < r ? -h.cbore_depth : 0; } }; }),
+    ...pockets.map((p, i) => ({ name: `${i + 1}번 포켓`, z: (x, y) => { const r = p.corner_radius, dx = Math.abs(x - p.x) - p.length / 2 + r, dy = Math.abs(y - p.y) - p.width / 2 + r; return (dx > 0 && dy > 0 ? Math.hypot(dx, dy) < r : dx < r && dy < r) || (r === 0 && dx < 0 && dy < 0) ? -p.depth : 0; } })),
+    ...areas.map((a, i) => ({ name: `${i + 1}번 윤곽 포켓`, z: (x, y) => (a.r.at(x, y) > 0 ? a.z : 0) })),
+  ];
+  const blank = (x, y) => {
+    if (!box) { const d = R - Math.hypot(x, y); if (d <= 0) return -H; if (c.type === 'none' || d >= c.size) return 0; return c.type === 'chamfer' ? d - c.size : Math.sqrt(c.size ** 2 - (c.size - d) ** 2) - c.size; }
+    const dx = hx - Math.abs(x), dy = hy - Math.abs(y); if (dx <= 0 || dy <= 0) return -H;
+    if (c.type === 'chamfer' && dx + dy < c.size) return -H; if (c.type === 'fillet' && dx < c.size && dy < c.size && Math.hypot(c.size - dx, c.size - dy) > c.size) return -H; return 0;
+  };
+  return { H, half: box ? [hx, hy] : [R, R], features, blank, at: (x, y) => { let z = blank(x, y); for (const f of features) z = Math.min(z, f.z(x, y)); return Math.max(-H, z); } };
+}
+
+/** How far two parts differ, as the share of wrongly standing or missing material. 0 = the same part. */
+export function difference(want, got) {
+  const a = surface(want), b = surface(got), w = Math.max(a.half[0], b.half[0]), h = Math.max(a.half[1], b.half[1]), s = Math.max(w, h) / 90, worst = a.features.map((f) => ({ name: f.name, all: 0, wrong: 0 }));
+  let wrong = 0, cut = 0, stock = 0;
+  for (let y = -h + s / 2; y < h; y += s) for (let x = -w + s / 2; x < w; x += s) {
+    const za = a.at(x, y), zb = b.at(x, y), ea = za <= -a.H, eb = zb <= -b.H, d = ea && eb ? 0 : ea ? zb + b.H : eb ? za + a.H : Math.abs(za - zb) + Math.abs(a.H - b.H);
+    wrong += d; stock += a.H; if (a.blank(x, y) > -a.H) cut += a.blank(x, y) - za;
+    a.features.forEach((f, i) => { const z = -f.z(x, y); if (z > 0) { worst[i].all += z; worst[i].wrong += Math.min(z, d); } });
+  }
+  return { share: wrong / Math.max(cut, stock * 0.03), features: worst.map((f) => ({ name: f.name, share: f.all ? f.wrong / f.all : 0 })) };
+}
+
+/** Cuts the part on the virtual machine and compares it with the drawing. This also tests our own G-code, without any model. */
+export function machine(spec, cells = 60_000) {
+  try {
+    const p = makeProgram(spec), prog = readProgram(p.gcode), grid = new Stock(p.stock, cells), tools = toolTable(p.tools, prog.moves), part = surface(spec); let crash = 0;
+    for (const m of prog.moves) if (m.kind !== 'change' && m.tool) { const v = grid.cut(tools.get(m.tool), { x: m.x0, y: m.y0, z: m.z0 }, { x: m.x1, y: m.y1, z: m.z1 }); if (m.kind === 'rapid') crash += v; }
+    const target = new Float32Array(grid.nx * grid.ny); for (let j = 0, k = 0; j < grid.ny; j++) for (let i = 0; i < grid.nx; i++, k++) target[k] = part.at(grid.x0 + i * grid.cell, grid.y0 + j * grid.cell);
+    const c = compare(grid, target, p.height, p.cones), notes = [];
+    if (crash > 0.01) notes.push(`급속 이송이 소재를 ${crash.toFixed(1)}mm3 건드립니다`); if (c.overcut > 0.06) notes.push(`${c.overcut.toFixed(2)}mm 더 깎습니다`);
+    const known = p.warnings.some((w) => !w.includes('바이스')); if (c.leftover > 0.06 && !known) notes.push(`${c.leftover.toFixed(2)}mm 덜 깎고 알리지 않습니다`);
+    return { ok: !notes.length, notes, warnings: p.warnings, minutes: prog.seconds / 60, ...c };
+  } catch (e) { return { ok: false, notes: [e.message], warnings: [], minutes: 0 }; }
+}
+
+/** Score from 0 to 1, and in words what was wrong. */
+export function grade(want, got) {
+  if (got.error) return { score: 0, pass: false, notes: [got.error] };
+  if (got.action !== want.action) return { score: 0, pass: false, notes: [`"${want.action}"이어야 하는데 "${got.action}"으로 답했습니다`] };
+  if (want.action === 'view') { const ok = want.view === got.view; return { score: ok ? 1 : 0, pass: ok, notes: ok ? [] : [`화면 동작이 "${want.view}"이어야 하는데 "${got.view}"입니다`] }; }
+  if (want.action !== 'design') return { score: 1, pass: true, notes: [] };
+  const problems = validateSpec(got.spec); if (problems.length) return { score: 0.1, pass: false, notes: problems.slice(0, 3) };
+  const d = difference(want.spec, got.spec), notes = [], bad = d.features.filter((f) => f.share > 1 - PASS), local = d.features.length ? d.features.reduce((s, f) => s + Math.max(0, 1 - f.share), 0) / d.features.length : 1;
+  let score = 0.5 * Math.max(0, 1 - d.share) + 0.5 * local;
+  for (const f of bad.slice(0, 5)) notes.push(`${f.name}이 ${Math.round(f.share * 100)}% 어긋납니다`);
+  if (d.share > 1 - PASS && !bad.length) notes.push(`깎이면 안 될 곳이 깎였거나 바깥 치수가 다릅니다 (${Math.round(d.share * 100)}%)`);
+  if (want.spec.material !== got.spec.material) { score *= 0.8; notes.push(`소재가 ${want.spec.material}이어야 하는데 ${got.spec.material}입니다`); }
+  return { score: Math.round(score * 1000) / 1000, pass: d.share <= 1 - PASS && !notes.length, notes };
+}

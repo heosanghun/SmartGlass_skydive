@@ -48,6 +48,12 @@ function check(schema, value, path, errors) {
   }
 }
 
+/** Small slips that have only one sensible reading: a pocket with fully round ends is given a radius just under half its width. */
+export function tidy(spec) {
+  for (const p of spec?.pockets ?? []) { const most = Math.min(p.length, p.width) / 2; if (p.corner_radius >= most && p.corner_radius <= most + 0.5) p.corner_radius = Math.round((most - 0.01) * 1000) / 1000; }
+  return spec;
+}
+
 /** Returns a list of problems in Korean; an empty list means the part can be built. */
 export function validateSpec(spec) {
   const errors = [];

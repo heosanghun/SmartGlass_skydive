@@ -18,5 +18,6 @@ new EventSource('/events').onmessage = (e) => {
   if (!first && key !== newest && last) $('answer').textContent = last.note ? `${last.note.summary}${last.note.kind === 'drawing' ? ' "이 도면으로 만들어 줘"라고 하시면 3D로 만듭니다.' : ''}` : last.error ?? '글라스 사진이 왔습니다. 클로드가 보는 중입니다.';
   newest = key; if ($('viewer').open) { at = Math.min(at, media.length - 1); show(); }
 };
+$('learn').onclick = () => { const on = $('learn').getAttribute('aria-pressed') !== 'true'; $('learn').setAttribute('aria-pressed', on); $('learn').textContent = on ? '도면 보기' : '자기개선 보기'; $('screen').src = on ? '/learn' : '/'; };
 $('photo').onclick = () => { at = media.length - 1; show(); $('viewer').showModal(); };
 $('older').onclick = () => { at--; show(); }; $('newer').onclick = () => { at++; show(); }; $('close').onclick = () => $('viewer').close();

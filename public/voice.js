@@ -1,4 +1,4 @@
-import { afterCall, loudness, unfinished } from '/wake.js';
+import { afterCall, loudness, patience, unfinished } from '/wake.js';
 const $ = (id) => document.getElementById(id);
 // In the tablet app "Skydive" is the app itself: it listens through the glasses microphone and answers through the glasses.
 const app = window.Skydive ?? null; let turn = 0, current = null, spoken = null;
@@ -29,7 +29,7 @@ async function setLoudness(text, change) {
   $('heard').textContent = text;
   if (change === 'on' || change === 'off') { sound = change === 'on'; localStorage.setItem('sound', change); showSound(); $('answer').textContent = sound ? '답변 소리를 켰습니다.' : '답변 소리를 껐습니다.'; }
   else { const percent = app.louder(change === 'up'); $('answer').textContent = `답변 소리를 ${change === 'up' ? '키웠' : '줄였'}습니다. ${percent}퍼센트입니다.`; }
-  sending = true; await speak($('answer').textContent); sending = false; openUntil = Date.now() + TALK_MS; hint();
+  await speak($('answer').textContent); openUntil = Date.now() + TALK_MS; hint();
 }
 async function send(text) {
   if (sending || !text) return;
@@ -40,31 +40,37 @@ async function send(text) {
     const out = await res.json();
     $('answer').textContent = out.reply ?? out.error;
   } catch { $('answer').textContent = '노트북에 연결되지 않았습니다. 다시 말해 주세요.'; }
-  await speak($('answer').textContent); // do not listen to our own voice
-  sending = false; $('talk').disabled = false;
+  sending = false; $('talk').disabled = false; const answered = speak($('answer').textContent); hint(); await answered; // do not listen to our own voice
   openUntil = Date.now() + TALK_MS; hint();
 }
 
 function hint() {
-  $('mode').hidden = !always; if (!always) return;
+  $('mode').hidden = !always && !listening; if (!always) { $('mode').textContent = '듣고 있습니다. 쉬었다 말해도 됩니다. 말을 마치고 잠시 기다리면 보냅니다'; $('mode').className = 'open'; return; }
   const left = Math.ceil((openUntil - Date.now()) / 1000);
-  $('mode').textContent = sending ? '잠시만 기다려 주세요' : free ? '듣고 있습니다. 바로 말씀하세요' : left > 0 ? `듣고 있습니다. 이름 없이 바로 말씀하세요 (${left}초)` : '듣고 있습니다. "클로드"로 시작해 주세요';
-  $('mode').className = !sending && (free || left > 0) ? 'open' : '';
+  $('mode').textContent = sending ? '잠시만 기다려 주세요' : speaking ? '답변을 읽는 중입니다' : free ? '듣고 있습니다. 바로 말씀하세요' : left > 0 ? `듣고 있습니다. 이름 없이 바로 말씀하세요 (${left}초)` : '듣고 있습니다. "클로드"로 시작해 주세요';
+  $('mode').className = !sending && !speaking && (free || left > 0) ? 'open' : '';
 }
 const label = () => {
-  $('talk').setAttribute('aria-pressed', !!listening && !always); $('talk').hidden = always;
-  $('talk').textContent = listening ? '듣는 중, 누르면 끝' : '눌러서 말하기';
+  const talking = !!listening && !always;
+  $('talk').setAttribute('aria-pressed', talking); $('talk').hidden = always; $('talk').textContent = talking ? '다 말했으면 누르기' : '눌러서 말하기';
   $('free').setAttribute('aria-pressed', free); $('free').textContent = free ? '이름 부르기: 필요 없음' : '이름 부르기: 필요함'; hint();
   $('always').setAttribute('aria-pressed', always); $('always').textContent = always ? '계속 듣는 중, 누르면 끝' : '계속 듣기 켜기';
 };
+/** Leaves the running session at once, without waiting for its end to be reported. */
+function drop() { const old = listening; listening = null; if (old) try { old.abort(); } catch { /* already gone */ } }
+function quiet() { app?.hush(); window.speechSynthesis?.cancel(); spoken?.(); } // the speaker interrupts the answer
 function listen() {
   if (listening) return;
   touched = Date.now();
-  const r = listening = new Recognition(), open = always, before = begun; begun = ''; let text = '', error = '', ended = false;
-  if (before) setTimeout(() => { if (listening === r && !text) r.abort(); }, 2500); // nothing followed: take what was said
-  r.finish = () => { ended = true; r.stop(); };
+  const r = listening = new Recognition(), before = begun; begun = ''; let text = '', error = '', ended = false, voiced = false;
+  // The recogniser stops at every short pause. A pressed button means "until I have finished": go on listening, and send when nothing follows.
+  if (before) { const wait = patience(before), more = () => listening === r && !text; setTimeout(() => { if (!more()) return; if (!voiced) return r.abort(); setTimeout(() => { if (more()) r.abort(); }, 2500); }, wait); }
+  r.finish = () => {
+    if (ended) return; ended = true; if (before && !text && !voiced) r.abort(); else r.stop();
+    setTimeout(() => { if (listening === r) { const end = r.onend; drop(); listening = r; end(); } }, 3000); // no answer from the recogniser: take what was heard
+  };
   r.lang = 'ko-KR'; r.interimResults = true;
-  r.onstart = r.onspeechstart = () => { touched = Date.now(); };
+  r.onstart = () => { touched = Date.now(); }; r.onspeechstart = () => { voiced = true; touched = Date.now(); };
   r.onresult = (e) => { retry = 0; touched = Date.now(); text = [...e.results].map((x) => x[0].transcript).join(''); $('heard').textContent = `${before} ${text}`.trim(); };
   r.onerror = (e) => { error = e.error; };
   r.onend = async () => {
@@ -72,11 +78,10 @@ function listen() {
     listening = null; label();
     text = text.trim(); const more = !!text; if (before) { text = `${before} ${text}`.trim(); if (error === 'aborted' || error === 'no-speech') error = ''; }
     if (error === 'not-allowed' || error === 'service-not-allowed') { setAlways(false); $('answer').textContent = '마이크 사용을 허용해 주세요.'; return; }
-    if (open && !always) return; // switched off mid-sentence: drop what was overheard
-    if (more && !ended && unfinished(text)) { begun = text; $('heard').textContent = `${text} …`; return listen(); }
+    if (more && !ended && (!always || unfinished(text))) { begun = text; $('heard').textContent = `${text} …`; return listen(); }
     if (!always) {
       if (text) return send(text);
-      if (error !== 'aborted') $('answer').textContent = { network: '음성 인식에 인터넷이 필요합니다.' }[error] ?? '말소리가 들리지 않았습니다.';
+      if (error !== 'aborted') $('answer').textContent = { network: '음성 인식에 인터넷이 필요합니다.' }[error] ?? '말소리가 들리지 않았습니다. 버튼을 누르고 다시 말해 주세요.';
       return;
     }
     if (text) {
@@ -93,28 +98,30 @@ function listen() {
 const resume = () => { if (always && !sending && !speaking) listen(); };
 // Phones sometimes drop a recognition session without telling us: start again when nothing has happened for a while.
 setInterval(() => {
-  hint(); if (!always || sending || speaking) return;
-  if (!listening) { if (Date.now() - touched > 12_000) listen(); } else if (Date.now() - touched > 20_000) { const old = listening; listening = null; try { old.abort(); } catch { /* already gone */ } listen(); }
+  hint(); if (sending || speaking) return;
+  if (!always) { if (listening && Date.now() - touched > 12_000) listening.finish(); return; } // the button never stays pressed
+  if (!listening) { if (Date.now() - touched > 12_000) listen(); } else if (Date.now() - touched > 20_000) { drop(); listen(); }
 }, 1000);
 async function setAlways(on) {
-  always = on; retry = 0; openUntil = 0;
+  always = on; retry = 0; openUntil = 0; quiet(); // one press is enough, also while an answer is being read or a sentence is being spoken
   if (on) {
-    $('heard').textContent = ''; $('answer').textContent = '예: 클로드, 구멍을 8파이로 바꿔줘';
+    if (!listening) { $('heard').textContent = ''; $('answer').textContent = free ? '예: 구멍을 8파이로 바꿔줘' : '예: 클로드, 구멍을 8파이로 바꿔줘'; }
+    label();
     try { lock = await navigator.wakeLock?.request('screen'); } catch { lock = null; }
-    if (always) listen(); else lock?.release();
-  } else { begun = ''; listening?.abort(); lock?.release(); lock = null; }
+    if (always) resume(); else lock?.release();
+  } else { begun = ''; drop(); lock?.release(); lock = null; }
   label();
 }
 if (!Recognition) { $('talk').disabled = $('always').disabled = true; $('answer').textContent = '이 브라우저는 음성 인식을 지원하지 않습니다. 크롬으로 열거나 글로 지시해 주세요.'; }
 $('talk').onclick = () => {
   if (listening) return listening.finish();
-  app?.hush(); window.speechSynthesis?.cancel(); $('heard').textContent = ''; $('answer').textContent = ''; listen();
+  quiet(); $('heard').textContent = ''; $('answer').textContent = ''; listen();
 };
 $('always').onclick = () => { $('answer').textContent = ''; if (app) localStorage.setItem('always', always ? 'off' : 'on'); setAlways(!always); };
 // Chrome cannot listen in the background: say so by switching off when the page is hidden.
 document.addEventListener('visibilitychange', () => { if (app) return setAlways(!document.hidden && localStorage.getItem('always') !== 'off'); if (document.hidden && always) { setAlways(false); $('answer').textContent = '화면을 벗어나 듣기를 멈췄습니다.'; } });
 const showSound = () => { $('sound').setAttribute('aria-pressed', sound); $('sound').textContent = sound ? '답변 소리 켜짐' : '답변 소리 꺼짐'; };
 $('free').onclick = () => { free = !free; localStorage.setItem('free', free ? 'on' : 'off'); label(); };
-$('sound').onclick = () => { sound = !sound; localStorage.setItem('sound', sound ? 'on' : 'off'); if (!sound) { app?.hush(); window.speechSynthesis?.cancel(); } showSound(); };
+$('sound').onclick = () => { sound = !sound; localStorage.setItem('sound', sound ? 'on' : 'off'); if (!sound) quiet(); showSound(); };
 $('form').onsubmit = (e) => { e.preventDefault(); const t = $('text').value.trim(); $('text').value = ''; send(t); };
 showSound(); label(); if (app && localStorage.getItem('always') !== 'off') setAlways(true); // the app listens from the start

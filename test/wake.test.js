@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { afterCall, loudness, unfinished } from '../public/wake.js';
+import { afterCall, loudness, patience, unfinished } from '../public/wake.js';
 
 test('only speech addressed to Claude is an instruction', () => {
   assert.equal(afterCall('클로드 구멍을 8파이로 바꿔줘'), '구멍을 8파이로 바꿔줘');
@@ -17,4 +17,7 @@ test('the answer can be made quieter or louder by voice, without touching other 
 test('a sentence cut at a pause is recognised as unfinished', () => {
   for (const s of ['회전을', '클로드 360도', '음성 볼륨을 조금', '두께를 10으로']) assert.ok(unfinished(s), s);
   for (const s of ['돌려줘', '위에서 보여 줘', '클로드', '멈춰', '구멍을 바꿔 주세요']) assert.ok(!unfinished(s), s);
+});
+test('a pressed button waits longer after half a sentence than after a complete request', () => {
+  assert.ok(patience('구멍을 바꿔 줘') < patience('부품 외곽') && patience('부품 외곽') < patience('부품 외곽을'));
 });

@@ -113,7 +113,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void listen(int id) { main.post(() -> { byte[] t = test; test = null; ears.listen(id, t); }); }
         @JavascriptInterface public void stop() { main.post(() -> ears.stop()); }
         @JavascriptInterface public void abort() { main.post(() -> ears.abort()); }
-        @JavascriptInterface public void hush() { main.post(() -> voice.stop()); }
+        @JavascriptInterface public void hush() { main.post(() -> { voice.stop(); spoken(); }); }
         /** One step up or down; returns the new loudness in percent. */
         @JavascriptInterface public int louder(boolean up) {
             float v = prefs.getFloat("loudness", 1f); v = Math.max(0.1f, Math.min(1f, up ? v / 0.6f : v * 0.6f)); prefs.edit().putFloat("loudness", v).apply(); return Math.round(v * 100);

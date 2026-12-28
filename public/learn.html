@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>자기개선 | SmartGlass Skydive</title><link rel="stylesheet" href="/style.css"></head>
+<body class="learn"><main>
+<header><div><h1>스스로 배우는 중</h1><p id="doing" role="status"></p></div><a class="button" href="/">도면 화면</a><button id="on" aria-pressed="true">학습 켜짐</button></header>
+<section class="facts" id="facts"></section>
+<section><h2>세대별 실력</h2><p class="note">채택된 세대만 이은 선입니다. 100점은 모든 문제를 정답 형상과 똑같이 만들었다는 뜻입니다.</p><div id="chart"></div></section>
+<div class="two">
+<section><h2>지금 쓰는 교훈</h2><p class="note">지시를 풀 때마다 함께 읽습니다. 이상한 교훈은 지우면 됩니다.</p><ol id="lessons"></ol></section>
+<section><h2>연습문제 점수</h2><div class="scroll"><table><thead><tr><th>문제</th><th>점수</th></tr></thead><tbody id="cases"></tbody></table></div></section>
+</div>
+<section><h2>실물 측정값 넣기</h2><p class="note">깎은 부품을 재서 넣으면 같은 방향으로 반복되는 오차를 찾아 보정을 제안합니다. 기계 보정은 작업자가 직접 합니다.</p>
+<form id="result"><label>도면 번호<input name="rev" type="number" min="1" required inputmode="numeric"></label><label>잰 곳<select name="kind"><option value="inside">안쪽 폭·지름</option><option value="outside">바깥 폭·지름</option><option value="depth">깊이</option><option value="position">위치</option></select></label>
+<label>도면 치수<input name="nominal" type="number" step="0.001" min="0" required inputmode="decimal"></label><label>잰 치수<input name="measured" type="number" step="0.001" min="0" required inputmode="decimal"></label><label>허용 오차 ±<input name="tolerance" type="number" step="0.001" min="0" value="0.05" required inputmode="decimal"></label><button class="go">기록</button></form>
+<p id="said" role="status"></p><ul id="advice"></ul><div class="scroll"><table id="results" hidden><thead><tr><th>도면</th><th>잰 곳</th><th>도면 치수</th><th>잰 치수</th><th>차이</th><th>판정</th></tr></thead><tbody></tbody></table></div></section>
+<section><h2>세대 기록</h2><div class="scroll"><table><thead><tr><th>세대</th><th>부모</th><th>결과</th><th>무엇을 바꾸고 왜 그렇게 됐나</th></tr></thead><tbody id="variants"></tbody></table></div></section>
+<section><h2>G코드 자체 시험</h2><p id="faults"></p></section>
+</main><script type="module" src="/learn.js"></script></body></html>

@@ -21,10 +21,10 @@ export async function ask({ system, schema, text, images = [], timeout = 90_000 
     child.stderr.on('data', (d) => (err += d));
     child.on('error', (e) => { clearTimeout(timer); reject(new Error(`클로드 코드를 실행하지 못했습니다: ${e.message}`)); });
     child.stdin.on('error', () => {}); // it may exit before reading everything; "close" reports that
-    child.on('close', () => {
+    child.on('close', (code, signal) => {
       clearTimeout(timer);
       try {
-        const last = out.trim().split('\n').findLast((l) => l.includes('"type":"result"')); if (!last) throw new Error(err.slice(0, 200) || '빈 응답');
+        const last = out.trim().split('\n').findLast((l) => l.includes('"type":"result"')); if (!last) throw new Error(err.slice(0, 200) || `빈 응답 (${signal ?? code})`);
         const r = JSON.parse(last);
         if (r.is_error || !r.structured_output) throw new Error(String(r.result ?? '형식에 맞는 답이 없습니다').slice(0, 200));
         resolve(r.structured_output);

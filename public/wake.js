@@ -17,3 +17,6 @@ export function loudness(text) {
 
 /** The recogniser ends at a short pause. "회전을" or "360도" is only the first half of a sentence: worth listening on for a moment. */
 export const unfinished = (text) => /(?:[가-힣0-9]|\s)(?:을|를|은|는|이|가|에|에서|으로|로|도|과|와|하고|좀|조금|에다|까지|부터|밀리|파이)\s*$/.test(text) && !/(?:줘|주세요|해|요|다|까)\s*$/.test(text);
+
+/** How long to wait for more after a pause, in milliseconds: short after a complete request, long after half a sentence. */
+export const patience = (text) => (unfinished(text) ? 4000 : /(?:줘|줘요|주세요|해라|하자|할래|멈춰|[가-힣]까|니다)[\s.!?]*$/.test(text) ? 1200 : 2500);

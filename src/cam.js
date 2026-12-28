@@ -129,13 +129,14 @@ export function makeProgram(spec, { number = 1 } = {}) {
   }
   function wall(t, c, hx, hy, r, zTop, zEnd, extra = 0) { // finish pass(es), first `extra` mm away from the wall for what a bigger tool left in corners
     const R = t.d / 2, X = hx - R, Y = hy - R, f = t.feed * 0.6, ae = 0.45 * t.d, n = Math.ceil(extra / ae);
-    for (const z of levels(zTop, zEnd, extra ? cut.ap * t.d : 2 * t.d)) for (let i = n; i >= 0; i--) {
+    let done = zTop + NEAR - 0.5; // finished down to here: below it roughing has left stock on the wall, so go down at feed, not in rapid
+    for (const z of levels(zTop, zEnd, extra ? cut.ap * t.d : 2 * t.d)) { for (let i = n; i >= 0; i--) {
       const x = X - i * ae, y = Y - i * ae; if (Math.min(x, y) <= 0.02) continue;
       const k = Math.min(0.25 * t.d, x, y);
-      if (i === n) { rapid({ x: c.x - x + k, y: c.y + k }); rapid({ z: Math.min(z + NEAR, zTop + NEAR) }); line({ z }, f); } else line({ x: c.x - x + k, y: c.y + k }, f);
+      if (i === n) { rapid({ x: c.x - x + k, y: c.y + k }); rapid({ z: done + 0.5 }); line({ z }, f); } else line({ x: c.x - x + k, y: c.y + k }, f);
       arc({ x: c.x - x, y: c.y }, { x: c.x - x + k, y: c.y }, true, f); inner(c, x, y, r === null ? null : r - R - i * ae, f);
       arc({ x: c.x - x + k, y: c.y - k }, { x: c.x - x + k, y: c.y }, true, f);
-    }
+    } done = z; }
     rapid({ z: SAFE });
   }
   const small = (size, what) => { const d = fit(0.7 * size); if (d) return d; warnings.push(`${what}이 너무 좁아 특수 공구가 필요합니다.`); return Math.round(60 * size) / 100; };
@@ -184,7 +185,7 @@ export function makeProgram(spec, { number = 1 } = {}) {
         const loop = nearest(ring), s = loop.at(-1), h = 1e-3, gx = (region.at(s.x + h, s.y) - region.at(s.x - h, s.y)) / (2 * h), gy = (region.at(s.x, s.y + h) - region.at(s.x, s.y - h)) / (2 * h);
         let off = 1.5; while (off > 0.05 && region.at(s.x + gx * off, s.y + gy * off) < R + off * 0.7) off /= 2;
         rapid({ x: s.x + gx * off, y: s.y + gy * off });
-        for (const z of levels(0, -depth, 2 * d)) { rapid({ z: Math.min(NEAR, z + NEAR) }); line({ z }, f * 0.5); line({ x: s.x, y: s.y }, f * 0.6); for (const e of loop) go(e, z, f * 0.6); line({ x: s.x + gx * off, y: s.y + gy * off }, f * 0.6); }
+        let done = NEAR - 0.5; for (const z of levels(0, -depth, 2 * d)) { rapid({ z: done + 0.5 }); done = z; line({ z }, f * 0.5); line({ x: s.x, y: s.y }, f * 0.6); for (const e of loop) go(e, z, f * 0.6); line({ x: s.x + gx * off, y: s.y + gy * off }, f * 0.6); }
         rapid({ z: SAFE / 6 });
       }
       rapid({ z: SAFE });
