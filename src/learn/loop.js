@@ -4,7 +4,7 @@
 // Sources of the ideas: ACE (small edits instead of rewrites), GEPA (small gate before the full test), Darwin Goedel Machine (archive of every variant), HSI (locked test set, repeated runs).
 import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { ask } from '../claude.js';
+import { ask, CAREFUL } from '../claude.js';
 import { interpret } from '../interpret.js';
 import { grade, machine } from './grade.js';
 import { exercise } from './practice.js';
@@ -13,6 +13,7 @@ const MAX_LESSONS = 20, MAX_TEXT = 320, TOP_LEVEL = 3, POOL = { speech: { train:
 const FORBIDDEN = /refuse|approv|real machine|spindle|actual machine|승인|실제\s?기계|거절|주축|question|clarif|\bask|guess|assum|interpretation|proceed|되묻|질문|짐작/i; // safety behaviour, and when to ask instead of guessing, are not up for learning
 const mean = (l) => (l.length ? l.reduce((a, b) => a + b, 0) / l.length : 0), round = (v) => Math.round(v * 1000) / 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class Pause extends Error {}
+const ENGINE = 'judge2-read-first-opus'; // change this when the judge, the model or the fixed instructions change: older scores then no longer compare
 
 const REFLECT = `You improve an assistant that turns a machinist's Korean instruction or a photographed drawing into a part specification (JSON). You see exercises it got wrong, the right answers, and what an exact geometric judge measured. Find the cause and propose a small change to its list of lessons.
 - At most 3 changes: add a lesson, edit one (by id) or remove one that does harm. Never rewrite the whole list.
@@ -35,10 +36,11 @@ export function applyChanges(lessons, changes, nextId) {
   return done ? out : null;
 }
 
-export async function createLearner({ dir, answer = interpret, think = ask, free = async () => {}, changed = () => {}, cap = Number(process.env.LEARN_CALLS ?? 150), parallel = 3, now = () => new Date() }) {
+export async function createLearner({ dir, answer = interpret, think = (q) => ask({ ...q, model: CAREFUL }), free = async () => {}, changed = () => {}, cap = Number(process.env.LEARN_CALLS ?? 150), parallel = 3, now = () => new Date() }) {
   await mkdir(path.join(dir, 'pictures'), { recursive: true });
   const file = path.join(dir, 'learn.json'), fresh = { on: true, level: { speech: 1, drawing: 1 }, seed: 0, count: 0, lesson: 0, active: 'g0', notes: '', variants: [{ id: 'g0', parent: null, lessons: [], at: now().toISOString(), status: 'start', why: '처음 상태', changes: [], scores: {} }], cases: [], faults: [], checked: 0, results: [], usage: { day: '', calls: 0 }, log: [] };
   let state; try { state = { ...fresh, ...JSON.parse(await readFile(file, 'utf8')) }; } catch (e) { if (e.code !== 'ENOENT') throw e; state = fresh; }
+  if (state.engine !== ENGINE) { if (state.engine || state.count) state.log = [...state.log, { at: now().toISOString(), text: '읽는 방법이나 채점이 바뀌어 점수를 처음부터 다시 잽니다' }]; for (const v of state.variants) { v.scores = {}; delete v.last; delete v.was; } state.engine = ENGINE; }
   let doing = null, running = null, writing = Promise.resolve(), stopped = false;
   const save = () => (writing = writing.catch(() => {}).then(async () => { await writeFile(`${file}.tmp`, JSON.stringify(state)); await rename(`${file}.tmp`, file); }));
   const say = (text) => { state.log = [...state.log, { at: now().toISOString(), text }].slice(-60); }, step = (text) => { doing = text; changed(); };

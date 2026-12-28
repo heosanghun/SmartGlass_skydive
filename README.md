@@ -80,7 +80,7 @@
 | `public/` | 태블릿 화면과 음성 화면 |
 | `data/` | 만든 도면 (`r0001/part.step` 등, Git 제외) |
 
-설정: `PORT`, `CLAUDE_MODEL`(기본 sonnet), `FREECAD_PYTHON`. 테스트: `npm test`
+설정: `PORT`, `CLAUDE_MODEL`(기본 sonnet), `CLAUDE_DRAWING_MODEL`(도면 사진을 읽을 때, 기본 opus), `FREECAD_PYTHON`. 테스트: `npm test`
 
 ## 이어서 개발하기
 
