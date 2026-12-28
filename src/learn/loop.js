@@ -68,7 +68,7 @@ export async function createLearner({ dir, answer = interpret, think = ask, free
   async function run(v, c) {
     let got; for (let i = 0; ; i++) {
       await spend();
-      try { const files = pictures(c); got = await answer(c.instruction, c.current, [], files.length ? { note: { kind: 'drawing', summary: '도면 사진입니다', details: [], unclear: [] }, files } : null, v.lessons); break; }
+      try { const files = pictures(c); got = await answer(c.instruction, c.current, [], files.length ? { note: { kind: 'drawing', summary: '도면 사진입니다', details: [], unclear: [] }, files } : null, v.lessons); if (got.retried) state.usage.calls++; break; }
       catch (e) { if (i) throw new Pause(`클로드가 답하지 않아 잠시 쉽니다 (${e.message.slice(0, 80)})`); await sleep(1500); }
     }
     const g = grade(c.want, got), list = (v.scores[c.id] ??= []); list.push(g.score); if (list.length > 5) list.shift(); (v.last ??= {})[c.id] = { got: got.action === 'design' ? { action: 'design', spec: got.spec } : { action: got.action, view: got.view, reply: got.reply }, notes: g.notes, pass: g.pass }; return g;
