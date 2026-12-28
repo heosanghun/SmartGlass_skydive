@@ -1,0 +1,91 @@
+// The only thing a voice command can change: a bounded list of dimensions (mm).
+const num = (min, max) => ({ type: 'number', minimum: min, maximum: max });
+const obj = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
+const path = { type: 'array', minItems: 3, maxItems: 60, items: obj({ x: num(-1000, 1000), y: num(-1000, 1000), bulge: num(-100, 100) }) }; // closed; bulge as in DXF
+const list = (properties) => ({ type: 'array', maxItems: 60, items: obj(properties) });
+
+export const MATERIALS = ['AL6061', 'AL7075', 'S45C', 'SUS304', 'BRASS', 'POM'];
+
+export const specSchema = obj({
+  name: { type: 'string', minLength: 1, maxLength: 60 },
+  material: { type: 'string', enum: MATERIALS },
+  base: obj({
+    shape: { type: 'string', enum: ['box', 'cylinder'] },
+    length: num(0, 1000), width: num(0, 1000), diameter: num(0, 1000), height: num(0.5, 500),
+  }),
+  holes: list({ x: num(-500, 500), y: num(-500, 500), diameter: num(0.5, 500), depth: num(0, 500), cbore_diameter: num(0, 500), cbore_depth: num(0, 500) }),
+  pockets: list({ x: num(-500, 500), y: num(-500, 500), length: num(0.5, 1000), width: num(0.5, 1000), depth: num(0.1, 500), corner_radius: num(0, 200) }),
+  cavities: { type: 'array', maxItems: 10, items: obj({ depth: num(0.1, 500), outline: path, islands: { type: 'array', maxItems: 20, items: path } }) },
+  corners: obj({ type: { type: 'string', enum: ['none', 'fillet', 'chamfer'] }, size: num(0, 200) }),
+});
+
+// What a voice command may do to the tablet picture. It never touches the part or its approval.
+export const VIEWS = ['spin', 'stop', 'front', 'back', 'left', 'right', 'top', 'bottom', 'iso', 'zoom_in', 'zoom_out', 'model', 'drawing',
+  'simulate', 'gcode', 'pause', 'resume', 'restart', 'faster', 'slower', 'finish', 'example'];
+
+export const replySchema = obj({
+  action: { type: 'string', enum: ['design', 'view', 'question', 'refuse'] },
+  view: { type: 'string', enum: ['none', ...VIEWS] },
+  reply: { type: 'string', maxLength: 400 },
+  spec: { anyOf: [specSchema, { type: 'null' }] },
+});
+
+function check(schema, value, path, errors) {
+  if (schema.type === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return errors.push(`${path}: 객체가 아닙니다`);
+    for (const key of Object.keys(value)) if (!(key in schema.properties)) errors.push(`${path}.${key}: 알 수 없는 항목`);
+    for (const [key, sub] of Object.entries(schema.properties)) check(sub, value[key], `${path}.${key}`, errors);
+  } else if (schema.type === 'array') {
+    if (!Array.isArray(value)) return errors.push(`${path}: 목록이 아닙니다`);
+    if (value.length < (schema.minItems ?? 0)) errors.push(`${path}: 최소 ${schema.minItems}개`);
+    if (value.length > schema.maxItems) errors.push(`${path}: 최대 ${schema.maxItems}개`);
+    value.forEach((v, i) => check(schema.items, v, `${path}[${i}]`, errors));
+  } else if (schema.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) errors.push(`${path}: 숫자가 아닙니다`);
+    else if (value < schema.minimum || value > schema.maximum) errors.push(`${path}: ${schema.minimum}~${schema.maximum}mm 범위를 벗어남 (${value})`);
+  } else if (schema.type === 'string') {
+    if (typeof value !== 'string' || (schema.enum && !schema.enum.includes(value)) || (schema.minLength && !value.trim()) || value.length > (schema.maxLength ?? 1e4)) errors.push(`${path}: 값이 올바르지 않습니다`);
+  }
+}
+
+/** Returns a list of problems in Korean; an empty list means the part can be built. */
+export function validateSpec(spec) {
+  const errors = [];
+  check(specSchema, spec, 'spec', errors);
+  if (errors.length) return errors;
+  const { base, holes, pockets, corners } = spec;
+  const box = base.shape === 'box';
+  if (box && (base.length < 0.5 || base.width < 0.5)) errors.push('가로와 세로 치수가 필요합니다');
+  if (!box && base.diameter < 0.5) errors.push('지름 치수가 필요합니다');
+  if (errors.length) return errors;
+
+  const insideX = base.length / 2, insideY = base.width / 2, radius = base.diameter / 2, eps = 1e-6;
+  const circleFits = (x, y, r) => box ? Math.abs(x) + r < insideX - eps && Math.abs(y) + r < insideY - eps : Math.hypot(x, y) + r < radius - eps;
+  holes.forEach((h, i) => {
+    const n = `${i + 1}번 구멍`;
+    if (!circleFits(h.x, h.y, Math.max(h.diameter, h.cbore_diameter) / 2)) errors.push(`${n}이 소재 밖으로 나갑니다`);
+    if (h.depth > base.height) errors.push(`${n} 깊이가 두께보다 큽니다`);
+    if ((h.cbore_diameter > 0) !== (h.cbore_depth > 0)) errors.push(`${n} 카운터보어는 지름과 깊이가 모두 필요합니다`);
+    if (h.cbore_diameter > 0 && h.cbore_diameter <= h.diameter) errors.push(`${n} 카운터보어 지름은 구멍보다 커야 합니다`);
+    if (h.cbore_depth >= (h.depth || base.height)) { if (h.cbore_depth > 0) errors.push(`${n} 카운터보어가 구멍보다 깊습니다`); }
+    for (let j = 0; j < i; j++) {
+      const o = holes[j];
+      if (Math.hypot(h.x - o.x, h.y - o.y) < (Math.max(h.diameter, h.cbore_diameter) + Math.max(o.diameter, o.cbore_diameter)) / 2) errors.push(`${j + 1}번과 ${i + 1}번 구멍이 겹칩니다`);
+    }
+  });
+  pockets.forEach((p, i) => {
+    const n = `${i + 1}번 포켓`;
+    const fits = box ? Math.abs(p.x) + p.length / 2 < insideX - eps && Math.abs(p.y) + p.width / 2 < insideY - eps
+      : Math.hypot(Math.abs(p.x) + p.length / 2, Math.abs(p.y) + p.width / 2) < radius - eps;
+    if (!fits) errors.push(`${n}이 소재 밖으로 나갑니다`);
+    if (p.depth >= base.height) errors.push(`${n} 깊이가 두께 이상입니다`);
+    if (p.corner_radius * 2 >= Math.min(p.length, p.width)) errors.push(`${n} 코너 R이 너무 큽니다`);
+  });
+  spec.cavities.forEach((c, i) => { if (c.depth >= base.height) errors.push(`${i + 1}번 윤곽 포켓 깊이가 두께 이상입니다`); });
+  if (corners.type !== 'none') {
+    const limit = box ? Math.min(base.length, base.width) / 2 : Math.min(base.height, radius);
+    if (corners.size <= 0) errors.push('모서리 가공 크기가 필요합니다');
+    else if (corners.size >= limit) errors.push('모서리 가공이 소재보다 큽니다');
+  }
+  return errors;
+}

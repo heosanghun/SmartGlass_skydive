@@ -1,0 +1,169 @@
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { readProgram } from '../public/gcode.js';
+import { buildPart as realBuild } from './cad.js';
+import { makeProgram } from './cam.js';
+import { interpret as realInterpret } from './interpret.js';
+import { validateSpec, VIEWS } from './spec.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.stl': 'model/stl', '.step': 'application/step' };
+const CSP = "default-src 'self'; script-src 'self' 'sha256-IMPORTMAP'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const PAGES = { '/': 'tablet.html', '/machine': 'machine.html', '/voice': 'voice.html' };
+
+export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, remote = null } = {}) {
+  await mkdir(dataDir, { recursive: true });
+  const statePath = path.join(dataDir, 'state.json');
+  let state = { revisions: [], current: 0, approved: null, log: [] };
+  try { state = JSON.parse(await readFile(statePath, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  for (const r of state.revisions) r.spec.cavities ??= []; // drawings saved before free-form pockets existed
+  let busy = null, look = { seq: 0, command: null }; // look: the last voice request about the tablet picture, not saved
+  const listeners = new Set();
+  const revDir = (rev) => path.join(dataDir, `r${String(rev).padStart(4, '0')}`);
+  const view = () => ({ ...state, log: state.log.slice(-40), busy, look });
+  const publish = () => { const msg = `data: ${JSON.stringify(view())}\n\n`; for (const r of listeners) r.write(msg); };
+  const save = async () => { await writeFile(`${statePath}.tmp`, JSON.stringify(state)); await rename(`${statePath}.tmp`, statePath); };
+  const say = (who, text, kind = 'info') => { state.log.push({ at: new Date().toISOString(), who, text, kind }); state.log = state.log.slice(-200); };
+  const finish = async () => { busy = null; await save(); publish(); };
+
+  async function build(spec, instruction) {
+    busy = '3D 모델을 만드는 중'; publish();
+    const rev = (state.revisions.at(-1)?.rev ?? 0) + 1, report = await buildPart(spec, revDir(rev));
+    state.revisions.push({ rev, at: new Date().toISOString(), instruction, spec, report });
+    state.current = rev; state.approved = null; // any change needs a new approval
+    return rev;
+  }
+  const program = (r) => makeProgram(r.spec, { number: r.rev });
+  async function example() {
+    try {
+      const spec = JSON.parse(await readFile(path.join(ROOT, 'examples/milling-7.json'), 'utf8')), shown = state.revisions.find((r) => r.rev === state.current);
+      if (shown && isDeepStrictEqual(shown.spec, spec)) { const reply = '예제 도면이 이미 열려 있습니다.'; say('system', reply, 'view'); return { ok: true, action: 'view', reply, rev: shown.rev }; } // keeps the approval
+      const rev = await build(spec, '예제 도면'), reply = '밀링기능사 시험 7번 도면을 열었습니다. 도면에 없는 소재는 S45C로 정했습니다.';
+      say('system', reply, 'design'); return { ok: true, action: 'design', reply, rev };
+    } catch (e) { say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message }; } finally { await finish(); }
+  }
+
+  async function command(text) {
+    const recent = state.log.slice(-4).map(({ who, text }) => ({ who, text })); // so a short answer to a question makes sense
+    busy = '클로드가 지시를 해석하는 중'; say('operator', text); publish();
+    try {
+      const shown = state.revisions.find((r) => r.rev === state.current), current = shown?.spec ?? null;
+      const answer = await interpret(text, current, recent);
+      if (answer.action === 'view' && answer.view === 'example') return await example();
+      if (answer.action === 'view' && VIEWS.includes(answer.view)) {
+        if (!current) { const reply = '아직 볼 도면이 없습니다. 만들 부품을 먼저 말해 주세요.'; say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
+        look = { seq: look.seq + 1, command: answer.view };
+        let reply = answer.reply;
+        if (answer.view === 'simulate' || answer.view === 'gcode') { const p = program(shown), r = readProgram(p.gcode); reply = `가상 가공을 시작합니다. G코드 ${r.lines.length - 1}줄, 공구 ${p.tools.length}개, 기계 시간으로 약 ${Math.max(1, Math.round(r.seconds / 60))}분입니다.`; }
+        say('claude', reply, 'view'); return { ok: true, action: 'view', reply };
+      }
+      if (answer.action !== 'design') { say('claude', answer.reply, answer.action); return { ok: true, action: answer.action, reply: answer.reply }; }
+      const problems = validateSpec(answer.spec);
+      if (problems.length) {
+        const reply = `만들 수 없는 치수입니다. ${problems.slice(0, 3).join(', ')}`;
+        say('system', reply, 'error'); return { ok: false, action: 'invalid', reply };
+      }
+      const rev = await build(answer.spec, text);
+      say('claude', answer.reply, 'design');
+      return { ok: true, action: 'design', reply: answer.reply, rev };
+    } catch (e) {
+      say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message };
+    } finally { await finish(); }
+  }
+
+  async function approve(rev) {
+    if (rev !== state.current || !state.revisions.length) return [409, { error: '화면의 도면이 최신이 아닙니다. 다시 확인해 주세요.' }];
+    const sha256 = createHash('sha256').update(await readFile(path.join(revDir(rev), 'part.step'))).digest('hex');
+    state.approved = { rev, at: new Date().toISOString(), sha256 };
+    say('operator', `${rev}번 도면을 승인했습니다`, 'approve'); await save(); publish();
+    return [200, { ok: true }];
+  }
+
+  const json = (res, code, body) => { res.writeHead(code, { 'content-type': TYPES['.json'], 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
+  async function sendFile(res, file, extra = {}) {
+    try {
+      const body = await readFile(file);
+      res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...extra });
+      res.end(body);
+    } catch { json(res, 404, { error: 'not found' }); }
+  }
+  async function body(req) {
+    let s = '';
+    for await (const c of req) { s += c; if (s.length > 10_000) throw new Error('too large'); }
+    const v = JSON.parse(s);
+    if (!v || typeof v !== 'object') throw new Error('not an object');
+    return v;
+  }
+
+  const server = createServer(async (req, res) => {
+    // Only this computer and devices joined by "adb reverse" use the name localhost.
+    // Another PC arrives through "tailscale serve", which adds the verified account to every request; only the owner's account may pass.
+    const host = req.headers.host ?? '', local = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
+    if (!local && !(remote?.host && remote.login && host === remote.host && req.headers['tailscale-user-login'] === remote.login)) return json(res, 403, { error: 'forbidden' });
+    const { pathname } = new URL(req.url, 'http://localhost');
+    try {
+      if (req.method === 'POST') {
+        if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'json only' });
+        let input;
+        try { input = await body(req); } catch { return json(res, 400, { error: '잘못된 요청입니다' }); }
+        if (busy) return json(res, 409, { error: '앞선 지시를 처리하는 중입니다' });
+        if (pathname === '/api/command') {
+          const text = typeof input.text === 'string' ? input.text.trim() : '';
+          if (!text || text.length > 1000) return json(res, 400, { error: '지시 내용이 비었거나 너무 깁니다' });
+          return json(res, 200, await command(text));
+        }
+        if (pathname === '/api/example') return json(res, 200, await example());
+        if (pathname === '/api/approve') return json(res, ...(await approve(input.rev)));
+        if (pathname === '/api/select') {
+          if (!state.revisions.some((r) => r.rev === input.rev)) return json(res, 404, { error: '없는 도면입니다' });
+          if (state.current !== input.rev) { state.current = input.rev; state.approved = null; await save(); publish(); }
+          return json(res, 200, { ok: true });
+        }
+        return json(res, 404, { error: 'not found' });
+      }
+      if (req.method !== 'GET') return json(res, 405, { error: 'method' });
+      if (pathname === '/api/state') return json(res, 200, view());
+      if (pathname === '/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+        res.write(`data: ${JSON.stringify(view())}\n\n`);
+        listeners.add(res); req.on('close', () => listeners.delete(res));
+        return;
+      }
+      const wanted = /^\/(?:api\/program\/(\d{1,6})|parts\/(\d{1,6})\/program\.nc)$/.exec(pathname);
+      if (wanted) {
+        const r = state.revisions.find((v) => v.rev === Number(wanted[1] ?? wanted[2])); if (!r) return json(res, 404, { error: '없는 도면입니다' });
+        const p = program(r); if (wanted[1]) return json(res, 200, p);
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(p.gcode.replace(/\n/g, '\r\n'));
+      }
+      const part = /^\/parts\/(\d{1,6})\/(part\.stl|part\.step|drawing\.svg)$/.exec(pathname);
+      if (part) return sendFile(res, path.join(revDir(Number(part[1])), part[2]));
+      const vendor = /^\/three\/(build\/three\.(?:module|core)\.js|examples\/jsm\/(?:controls\/OrbitControls|loaders\/STLLoader|environments\/RoomEnvironment)\.js)$/.exec(pathname);
+      if (vendor) return sendFile(res, path.join(ROOT, 'node_modules/three', vendor[1]));
+      if (PAGES[pathname]) {
+        const html = await readFile(path.join(ROOT, 'public', PAGES[pathname]), 'utf8');
+        const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+        return sendFile(res, path.join(ROOT, 'public', PAGES[pathname]), { 'content-security-policy': CSP.replace('IMPORTMAP', createHash('sha256').update(map).digest('base64')) });
+      }
+      const asset = /^\/((?:tablet|voice|wake|gcode|cutsim|machine(?:-model|-sound)?)\.js|(?:style|machine)\.css)$/.exec(pathname);
+      if (asset) return sendFile(res, path.join(ROOT, 'public', asset[1]));
+      return json(res, 404, { error: 'not found' });
+    } catch (e) {
+      console.error(e);
+      if (!res.headersSent) json(res, 500, { error: '서버 오류' }); else res.end();
+    }
+  });
+  const ping = setInterval(() => { for (const r of listeners) r.write(': ping\n\n'); }, 20_000);
+  server.on('close', () => clearInterval(ping));
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.PORT ?? 8787);
+  let remote = null; // { host, login } written by remote.ps1
+  try { remote = JSON.parse((await readFile(path.join(ROOT, 'data/remote.json'), 'utf8')).replace(/^\uFEFF/, '')); } catch (e) { if (e.code !== 'ENOENT') console.error('data/remote.json을 읽지 못해 원격 화면을 끕니다.', e.message); }
+  (await createApp({ remote })).listen(port, '127.0.0.1', () => console.log(`SmartGlass Skydive: http://localhost:${port} (태블릿)  http://localhost:${port}/voice (음성)`));
+}

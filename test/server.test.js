@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { request } from 'node:http';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../src/server.js';
+import { plate } from './fixtures.js';
+
+async function start(t, interpret, dataDir, remote) {
+  dataDir ??= await mkdtemp(path.join(os.tmpdir(), 'sky-'));
+  const buildPart = async (_s, dir) => { await mkdir(dir, { recursive: true }); await writeFile(path.join(dir, 'part.step'), 'STEP'); return { size: [1, 1, 1], volume_cm3: 1, mass_g: 1, faces: 6 }; };
+  const server = await createApp({ dataDir, interpret, buildPart, remote });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://localhost:${server.address().port}`;
+  return { dataDir, base, port: server.address().port, state: async () => (await fetch(`${base}/api/state`)).json(),
+    post: (p, b) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }) };
+}
+const design = async () => ({ action: 'design', reply: '만들었습니다', spec: plate });
+
+test('design, approve, then a change cancels the approval; state survives restart', async (t) => {
+  const a = await start(t, design);
+  assert.equal((await (await a.post('/api/command', { text: '판' })).json()).rev, 1);
+  assert.equal((await a.post('/api/approve', { rev: 1 })).status, 200);
+  assert.match((await a.state()).approved.sha256, /^[0-9a-f]{64}$/);
+  await a.post('/api/command', { text: '바꿔' });
+  const s = await a.state();
+  assert.equal(s.current, 2); assert.equal(s.approved, null);
+  assert.equal((await a.post('/api/approve', { rev: 1 })).status, 409);
+  const b = await start(t, design, a.dataDir);
+  assert.equal((await b.state()).revisions.length, 2);
+});
+test('questions, refusals, bad specs and failures never create a drawing', async (t) => {
+  const answers = [{ action: 'question', reply: '두께는?', spec: null }, { action: 'refuse', reply: '태블릿에서', spec: null },
+    { action: 'design', reply: 'x', spec: { ...plate, base: { ...plate.base, length: 20 } } }, new Error('끊김')];
+  const a = await start(t, async () => { const v = answers.shift(); if (v instanceof Error) throw v; return v; });
+  const seen = [];
+  for (let i = 0; i < 4; i++) seen.push((await (await a.post('/api/command', { text: 'x' })).json()).action);
+  assert.deepEqual(seen, ['question', 'refuse', 'invalid', 'error']);
+  const s = await a.state(); assert.equal(s.revisions.length, 0); assert.equal(s.busy, null);
+  assert.equal((await a.post('/api/approve', { rev: 0 })).status, 409);
+});
+test('looking at the part keeps the drawing and its approval', async (t) => {
+  let answer = { action: 'view', view: 'spin', reply: '돌립니다', spec: null };
+  const a = await start(t, async () => answer);
+  assert.equal((await (await a.post('/api/command', { text: '돌려줘' })).json()).action, 'question'); // nothing to show yet
+  answer = await design(); await a.post('/api/command', { text: '판' }); await a.post('/api/approve', { rev: 1 });
+  answer = { action: 'view', view: 'spin', reply: '돌립니다', spec: null };
+  assert.equal((await (await a.post('/api/command', { text: '돌려줘' })).json()).action, 'view');
+  const s = await a.state();
+  assert.deepEqual(s.look, { seq: 1, command: 'spin' }); assert.equal(s.current, 1); assert.equal(s.approved.rev, 1);
+  answer = { ...answer, view: 'none' }; await a.post('/api/command', { text: 'x' });
+  assert.equal((await a.state()).look.seq, 1);
+});
+test('the question just asked is passed on with the answer', async (t) => {
+  const seen = [];
+  const a = await start(t, async (text, _spec, recent) => { seen.push(recent); return { action: 'question', view: 'none', reply: '지름은?', spec: null }; });
+  await a.post('/api/command', { text: '원형으로' }); await a.post('/api/command', { text: '팔십' });
+  assert.deepEqual(seen, [[], [{ who: 'operator', text: '원형으로' }, { who: 'claude', text: '지름은?' }]]);
+});
+test('one command at a time', async (t) => {
+  let go; const gate = new Promise((r) => (go = r));
+  const a = await start(t, async () => { await gate; return design(); });
+  const first = a.post('/api/command', { text: 'a' });
+  while (!(await a.state()).busy) await new Promise((r) => setTimeout(r, 5));
+  assert.equal((await a.post('/api/command', { text: 'b' })).status, 409);
+  assert.equal((await a.post('/api/approve', { rev: 0 })).status, 409);
+  go(); assert.equal((await first).status, 200);
+});
+test('foreign hosts, cross-site forms, bad input and path tricks are blocked', async (t) => {
+  const a = await start(t, design);
+  const code = await new Promise((r) => request({ port: a.port, path: '/api/state', headers: { host: 'evil.example' } }, (x) => { x.resume(); r(x.statusCode); }).end());
+  assert.equal(code, 403);
+  assert.equal((await fetch(`${a.base}/api/command`, { method: 'POST', body: '{"text":"x"}' })).status, 415);
+  for (const b of [null, { text: '' }, { text: 5 }, { text: 'x'.repeat(1001) }]) assert.equal((await a.post('/api/command', b)).status, 400);
+  for (const p of ['/parts/1/..%2fstate.json', '/three/package.json', '/package.json', '/state.json']) assert.equal((await fetch(a.base + p)).status, 404);
+  for (const p of ['/', '/voice', '/tablet.js', '/voice.js', '/wake.js', '/style.css', '/machine', '/machine.js', '/machine-model.js', '/machine-sound.js', '/machine.css', '/gcode.js', '/cutsim.js', '/three/examples/jsm/environments/RoomEnvironment.js', '/three/build/three.module.js', '/three/build/three.core.js', '/three/examples/jsm/controls/OrbitControls.js', '/three/examples/jsm/loaders/STLLoader.js']) assert.equal((await fetch(a.base + p)).status, 200, p);
+});
+
+test('another PC gets in only by the owner\'s Tailscale name and account', async (t) => {
+  const a = await start(t, design, undefined, { host: 'pc.example.ts.net', login: 'me@example.com' });
+  const get = (headers) => new Promise((r) => request({ port: a.port, path: '/api/state', headers }, (x) => { x.resume(); r(x.statusCode); }).end());
+  assert.equal(await get({ host: 'pc.example.ts.net', 'tailscale-user-login': 'me@example.com' }), 200);
+  assert.equal(await get({ host: 'pc.example.ts.net', 'tailscale-user-login': 'other@example.com' }), 403);
+  assert.equal(await get({ host: 'pc.example.ts.net' }), 403);
+  assert.equal(await get({ host: 'evil.example', 'tailscale-user-login': 'me@example.com' }), 403);
+});
+
+test('a spoken simulation request opens the machining view, and the sample drawing gives a G-code file', async (t) => {
+  const a = await start(t, async (x) => ({ action: 'view', view: x === '예제' ? 'example' : 'simulate', reply: 'ok', spec: null }));
+  assert.equal((await (await a.post('/api/command', { text: '예제' })).json()).rev, 1);
+  assert.equal((await (await a.post('/api/example', {})).json()).rev, 1); assert.equal((await a.state()).revisions.length, 1); // pressing it again adds nothing
+  const r = await (await a.post('/api/command', { text: '시뮬레이션' })).json();
+  assert.match(r.reply, /가상 가공.*G코드 \d+줄/); assert.equal((await a.state()).look.command, 'simulate'); assert.equal((await a.state()).approved, null);
+  assert.match(await (await fetch(`${a.base}/parts/1/program.nc`)).text(), /SIMULATION ONLY[\s\S]*M30/);
+  assert.equal((await fetch(`${a.base}/api/program/9`)).status, 404);
+});

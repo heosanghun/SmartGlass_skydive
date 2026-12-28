@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>도면 확인 | SmartGlass Skydive</title><link rel="stylesheet" href="/style.css">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js"}}</script></head>
+<body class="tablet">
+<main class="stage" id="stage">
+  <div class="bar"><h1 class="name" id="name">도면 없음</h1>
+    <button id="show3d" aria-pressed="true">3D</button><button id="show2d" aria-pressed="false">3면도</button>
+    <button id="edges" aria-pressed="true">모서리선</button><button id="spin" aria-pressed="false">돌리기</button><button id="reset">화면 맞춤</button><button id="example">예제 도면</button><button id="machine" class="go">가공 시뮬레이션</button></div>
+  <div id="drawing" hidden></div>
+  <p class="empty" id="empty">글라스나 핸드폰에서 만들 부품을 말해 주세요.<br>예: 가로 100, 세로 60, 두께 15 알루미늄 판</p>
+</main>
+<aside class="side">
+  <section><p id="state" role="status">연결하는 중</p></section>
+  <section><h2>치수와 소재</h2><dl id="facts"></dl></section>
+  <section id="log" aria-label="지시 기록"></section>
+  <section><button class="approve" id="approve" disabled>이 도면 승인</button>
+    <p class="note" id="note">승인은 도면 확인만 기록합니다. 기계로 전송하지 않습니다.</p>
+    <form id="form"><input id="text" maxlength="1000" autocomplete="off" aria-label="지시 입력" placeholder="글로 지시하기"><button>보내기</button></form>
+    <form id="revs"><button type="button" id="prev">이전 도면</button><button type="button" id="next">다음 도면</button></form></section>
+</aside>
+<script type="module" src="/tablet.js"></script></body></html>
