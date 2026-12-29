@@ -12,12 +12,14 @@ export class Stock {
     this.h = new Float32Array(this.nx * this.ny); this.mark = new Uint8Array(this.nx * this.ny * 4); // mark: offset from the cutter centre / R, cut flag, R * 4
     this.reset();
   }
+  /** Begins from a workpiece that is already partly machined (workpieceFromStl) instead of a plain block. */
+  startFrom({ heights, hollows }) { if (heights.length !== this.h.length) throw new Error('소재 모양의 칸 수가 다릅니다'); this.start = heights; this.hollows = hollows; this.reset(); }
   reset() {
     const { shape, length: L, width: W, top, bottom, cx = 0, cy = 0 } = this.stock;
     for (let j = 0, k = 0; j < this.ny; j++) for (let i = 0; i < this.nx; i++, k++) {
       const x = this.x0 + i * this.cell - cx, y = this.y0 + j * this.cell - cy, r = Math.hypot(x, y);
       const inside = shape === 'box' ? Math.abs(x) <= L / 2 && Math.abs(y) <= W / 2 : r <= L / 2;
-      this.h[k] = inside ? top : bottom;
+      this.h[k] = !inside ? bottom : this.start ? Math.min(top, Math.max(bottom, this.start[k])) : top;
       let dx = 0, dy = 0; // pretend a tool outside made the raw side faces, so they light correctly
       if (!inside) { if (shape !== 'box') { dx = -x / r; dy = -y / r; } else if (Math.abs(x) > L / 2) dx = -Math.sign(x); else dy = -Math.sign(y); }
       this.mark.set([128 + dx * 127, 128 + dy * 127, 0, 255], k * 4);
@@ -39,9 +41,16 @@ export class Stock {
         let t = len2 > 0 ? (x * dx + y * dy) / len2 : dz < 0 ? 1 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
         const ex = x - t * dx, ey = y - t * dy, d2 = ex * ex + ey * ey;
         if (d2 > R2) continue;
-        const z = a.z + t * dz + (flat ? 0 : profile(tool, Math.sqrt(d2)));
+        let t2 = t, far = d2; // on a slope the tool is lowest here a little before or after it is nearest
+        if (dz !== 0 && len2 > 0 && (flat || tool.type === 'ball')) {
+          const t0 = (x * dx + y * dy) / len2, len = Math.sqrt(len2), half = Math.sqrt(Math.max(0, R2 - (x - t0 * dx) ** 2 - (y - t0 * dy) ** 2)), slope = dz / len;
+          t2 = t0 - (flat ? Math.sign(dz) * half : (slope * half) / Math.sqrt(1 + slope * slope)) / len; t2 = t2 < 0 ? 0 : t2 > 1 ? 1 : t2; far = Math.min(R2, (x - t2 * dx) ** 2 + (y - t2 * dy) ** 2);
+        }
+        const z = a.z + t2 * dz + (flat ? 0 : profile(tool, Math.sqrt(far)));
         if (z > h[k] + 1e-4) continue;
-        sum += h[k] - z; h[k] = z;
+        let old = h[k];
+        if (this.hollows) for (const { from, to } of this.hollows) if (from[k] < old && z <= from[k] + 1e-3) { sum += old - from[k]; old = to[k]; } // cut through into the hollow below
+        if (z < old) { sum += old - z; old = z; } h[k] = old;
         let ux = ex, uy = ey;
         if (d2 < edge && len2 > 0) { const s = Math.min(1, t + Math.sqrt((R2 - d2) / len2)); ux = x - s * dx; uy = y - s * dy; } // floor: where the cutter last left this spot
         const q = 127 / Math.max(R, 1e-6); mark[k * 4] = 128 + ux * q; mark[k * 4 + 1] = 128 + uy * q; mark[k * 4 + 2] = 255; mark[k * 4 + 3] = Math.min(255, R * 4);
@@ -52,25 +61,44 @@ export class Stock {
   }
 }
 
-/** Top-down height map of a part STL (bottom at Z=0) on the stock's grid, in program coordinates (Z0 = top). Empty = -height. */
-export function heightsFromStl(buffer, grid, height) {
-  const out = new Float32Array(grid.nx * grid.ny).fill(-height), v = new DataView(buffer), pts = [];
+/** Calls hit(cell, z, facesUp) for every place where a vertical line through a grid cell meets the STL (bottom at Z=0), in program coordinates (Z0 = top). */
+function scan(buffer, grid, height, hit) {
+  const v = new DataView(buffer), pts = [], gx = grid.x0 + 3.7e-4, gy = grid.y0 + 2.3e-4; // a hair aside: a line exactly along a wall meets only half of its faces
   const head = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
   if (head === 'solid' && buffer.byteLength !== 84 + v.getUint32(80, true) * 50) for (const m of new TextDecoder().decode(buffer).matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)) pts.push(+m[1], +m[2], +m[3]);
   else for (let n = v.getUint32(80, true), i = 0; i < n; i++) for (let k = 0; k < 9; k++) pts.push(v.getFloat32(96 + i * 50 + k * 4, true));
   for (let p = 0; p < pts.length; p += 9) {
     const [ax, ay, az, bx, by, bz, cx, cy, cz] = pts.slice(p, p + 9), det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
     if (Math.abs(det) < 1e-9) continue; // vertical face
-    const i0 = Math.max(0, Math.ceil((Math.min(ax, bx, cx) - grid.x0) / grid.cell)), i1 = Math.min(grid.nx - 1, Math.floor((Math.max(ax, bx, cx) - grid.x0) / grid.cell));
-    const j0 = Math.max(0, Math.ceil((Math.min(ay, by, cy) - grid.y0) / grid.cell)), j1 = Math.min(grid.ny - 1, Math.floor((Math.max(ay, by, cy) - grid.y0) / grid.cell));
+    const i0 = Math.max(0, Math.ceil((Math.min(ax, bx, cx) - gx) / grid.cell)), i1 = Math.min(grid.nx - 1, Math.floor((Math.max(ax, bx, cx) - gx) / grid.cell));
+    const j0 = Math.max(0, Math.ceil((Math.min(ay, by, cy) - gy) / grid.cell)), j1 = Math.min(grid.ny - 1, Math.floor((Math.max(ay, by, cy) - gy) / grid.cell));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const x = grid.x0 + i * grid.cell, y = grid.y0 + j * grid.cell;
+      const x = gx + i * grid.cell, y = gy + j * grid.cell;
       const u = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / det, w = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / det;
       if (u < -1e-6 || w < -1e-6 || u + w > 1 + 1e-6) continue;
-      const k = j * grid.nx + i, z = u * az + w * bz + (1 - u - w) * cz - height; if (z > out[k]) out[k] = z;
+      hit(j * grid.nx + i, u * az + w * bz + (1 - u - w) * cz - height, det > 0);
     }
   }
+}
+
+/** Top-down height map of a part STL on the stock's grid. Where there is no part: empty. */
+export function heightsFromStl(buffer, grid, height, empty = -height) {
+  const out = new Float32Array(grid.nx * grid.ny).fill(empty);
+  scan(buffer, grid, height, (k, z) => { if (z > out[k]) out[k] = z; });
   return out;
+}
+
+/** A partly machined workpiece for Stock.startFrom: its heights, and the hollows below them, so that a plate cut away over a hollow opens it. */
+export function workpieceFromStl(buffer, grid, height, empty) {
+  const heights = heightsFromStl(buffer, grid, height, empty), hollows = [], near = 1e-3;
+  for (let top = heights, found = true; found && hollows.length < 6;) {
+    const from = new Float32Array(top.length).fill(-Infinity), to = new Float32Array(top.length).fill(empty); found = false;
+    scan(buffer, grid, height, (k, z, up) => { if (!up && z < top[k] - near && z > from[k]) from[k] = z; });
+    scan(buffer, grid, height, (k, z, up) => { if (up && z < from[k] - near && z > to[k]) to[k] = z; });
+    for (let k = 0; k < top.length; k++) if (from[k] <= empty + near) from[k] = -Infinity; else found = true;
+    if (found) hollows.push({ from, to }); top = to;
+  }
+  return { heights, hollows };
 }
 
 /** Compares the machined stock with the design, ignoring one grid step around edges. Depths in mm. */
