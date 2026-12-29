@@ -1,4 +1,5 @@
 // Writes the sizes onto the part itself: every hole, pocket and outer dimension is named where it is.
+import { floorOf, floorText } from './floor.js';
 const n = (v) => String(+v.toFixed(3));
 const inside = ([x, y], poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if (a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) c = !c; } return c; };
 const toEdge = ([x, y], poly) => Math.min(...poly.map((a, i) => { const b = poly[(i + 1) % poly.length], dx = b.x - a.x, dy = b.y - a.y, k = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(x - a.x - k * dx, y - a.y - k * dy); }));
@@ -11,15 +12,19 @@ function floorPoint({ outline, islands }, halfX, halfY) {
   }
   return best;
 }
-/** What can be pointed at on a part: { title, text, points: [[x, y, z]] }, z from the underside. */
+/** What can be pointed at on a part: { title, text, points: [[x, y, z]], below }, z from the underside. below: it is cut from the underside. */
 export function features(s) {
+  const top = s.base.height, below = s.bottom ? oneSide({ ...s.bottom, base: s.base, corners: { type: 'none' } }).map((f) => ({ ...f, title: `밑면 ${f.title}`, below: true, points: f.points.map(([x, y, z]) => [x, y, top - z]) })) : [];
+  return [...oneSide(s), ...below];
+}
+function oneSide(s) {
   const round = s.base.shape === 'cylinder', hx = (round ? s.base.diameter : s.base.length) / 2, hy = (round ? s.base.diameter : s.base.width) / 2, top = s.base.height, holes = new Map(), out = [];
   for (const h of s.holes) {
     const k = `Ø${n(h.diameter)} ${h.depth ? `깊이 ${n(h.depth)}` : '관통'}${h.cbore_diameter ? `, 자리파기 Ø${n(h.cbore_diameter)}×${n(h.cbore_depth)}` : ''}`;
     holes.set(k, [...(holes.get(k) ?? []), [h.x, h.y, top]]);
   }
   for (const [text, points] of holes) out.push({ title: points.length > 1 ? `구멍 ${points.length}개` : '구멍', text, points });
-  for (const c of s.cavities ?? []) out.push({ title: '윤곽 포켓', text: `깊이 ${n(c.depth)}${c.islands.length ? `, 섬 ${c.islands.length}개` : ''}`, points: [[...floorPoint(c, hx, hy), top - c.depth]] });
+  for (const c of s.cavities ?? []) out.push({ title: '윤곽 포켓', text: `${floorText(c)}${c.islands.length ? `, 섬 ${c.islands.length}개` : ''}`, points: [floorPoint(c, hx, hy)].map(([x, y]) => [x, y, top + floorOf(c).at(x, y)]) });
   for (const p of s.pockets) out.push({ title: '포켓', text: `${n(p.length)} × ${n(p.width)}, 깊이 ${n(p.depth)}, R${n(p.corner_radius)}`, points: [[p.x, p.y, top - p.depth]] });
   if (s.corners.type !== 'none') out.push({ title: '모서리', text: `${s.corners.type === 'fillet' ? 'R' : 'C'}${n(s.corners.size)}`, points: [round ? [0, hy, top] : [-hx, hy, top]] });
   return out;
@@ -60,10 +65,10 @@ export class Callouts {
       line(p, q); line(project(s[0]), project(over(s[0])), 'ext'); line(project(s[1]), project(over(s[1])), 'ext');
       tag.style.transform = `translate(${((p[0] + q[0]) / 2).toFixed(1)}px,${((p[1] + q[1]) / 2).toFixed(1)}px) translate(-50%,-50%)`;
     });
-    const roomy = free.right - free.left > 560, above = eye.z > 0, pts = this.list.map((f) => f.points.map(project)), tops = pts.map((p) => p.reduce((m, q) => (q[1] < m[1] ? q : m))), spot = place(tops.map((p, i) => ({ x: p[0], w: this.wide[i] })), free.left + 8, free.right - 8);
-    const rows = roomy ? Math.max(-1, ...spot.map((s) => s.row)) + 1 : 1, high = Math.max(free.top + 8, Math.min(...box.map((p) => p[1])) - 36 - rows * 52);
+    const roomy = free.right - free.left > 560, above = eye.z > 0, pts = this.list.map((f) => f.points.map(project)), tops = pts.map((p) => p.reduce((m, q) => (q[1] < m[1] ? q : m))), shown = this.list.map((f, i) => i).filter((i) => above !== Boolean(this.list[i].below)), spot = []; place(shown.map((i) => ({ x: tops[i][0], w: this.wide[i] })), free.left + 8, free.right - 8).forEach((s, k) => { spot[shown[k]] = s; });
+    const rows = roomy ? Math.max(-1, ...shown.map((i) => spot[i].row)) + 1 : 1, high = Math.max(free.top + 8, Math.min(...box.map((p) => p[1])) - 36 - rows * 52);
     this.tags.forEach((b, i) => {
-      b.hidden = !above || (!roomy && i !== this.on); if (!above) return; const at = roomy ? spot[i] : { x: Math.max(free.left + 8, Math.min(free.right - 8 - this.wide[i], tops[i][0] - this.wide[i] / 2)), row: 0 }, // on a phone only the chosen one is named, or the labels would hide the part
+      const seen = above !== Boolean(this.list[i].below); b.hidden = !seen || (!roomy && i !== this.on); if (!seen) return; const at = roomy ? spot[i] : { x: Math.max(free.left + 8, Math.min(free.right - 8 - this.wide[i], tops[i][0] - this.wide[i] / 2)), row: 0 }, // on a phone only the chosen one is named, or the labels would hide the part
          top = high + at.row * 52, p = tops[i], cls = i === this.on ? 'on' : ''; b.style.transform = `translate(${at.x.toFixed(1)}px,${top.toFixed(1)}px)`;
       if (!b.hidden) line([Math.max(at.x + 14, Math.min(at.x + this.wide[i] - 14, p[0])), top + 44], p, cls); for (const q of pts[i]) out.push(`<circle class="dot ${cls}" cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="4"/>`);
     });

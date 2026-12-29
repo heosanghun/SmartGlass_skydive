@@ -61,12 +61,13 @@ export class Stock {
   }
 }
 
-/** Top-down height map of a part STL (bottom at Z=0) on the stock's grid, in program coordinates (Z0 = top). Empty = -height. */
-export function heightsFromStl(buffer, grid, height) {
+/** Top-down height map of a part STL (bottom at Z=0) on the stock's grid, in program coordinates (Z0 = top). Empty = -height. turned: the part lies turned over about Y, and its underside is Z0. */
+export function heightsFromStl(buffer, grid, height, turned = false) {
   const out = new Float32Array(grid.nx * grid.ny).fill(-height), v = new DataView(buffer), pts = [];
   const head = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
   if (head === 'solid' && buffer.byteLength !== 84 + v.getUint32(80, true) * 50) for (const m of new TextDecoder().decode(buffer).matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)) pts.push(+m[1], +m[2], +m[3]);
   else for (let n = v.getUint32(80, true), i = 0; i < n; i++) for (let k = 0; k < 9; k++) pts.push(v.getFloat32(96 + i * 50 + k * 4, true));
+  if (turned) for (let p = 0; p < pts.length; p += 3) { pts[p] = -pts[p]; pts[p + 2] = height - pts[p + 2]; }
   for (let p = 0; p < pts.length; p += 9) {
     const [ax, ay, az, bx, by, bz, cx, cy, cz] = pts.slice(p, p + 9), det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
     if (Math.abs(det) < 1e-9) continue; // vertical face
@@ -82,18 +83,26 @@ export function heightsFromStl(buffer, grid, height) {
   return out;
 }
 
-/** What the second side should look like: flat at Z0 where the part is solid, open where it is not. top: the first side's design heights on the same grid. */
-export const turnedDesign = (top, grid, height) => top.map((_, k) => { const i = k % grid.nx; return top[k - i + grid.nx - 1 - i] > -height + 1e-3 ? 0 : -height; });
-
-/** Compares the machined stock with the design, ignoring one grid step around edges. Depths in mm. */
-export function compare(grid, target, height, cones = []) {
-  let over = 0, left = 0, bad = 0, checked = 0;
+/** How low an end mill can bring the surface at a cell without touching the target: it leaves its own radius in inside corners. The tool may stand between two cells, so it is taken a little too big and its path a little too far away. */
+function reachOf(grid, target, height, { d, ball }) {
+  const R = d / 2, c = grid.cell, n = Math.ceil(R / c) + 1, near = [], tips = new Map(), up = (r) => (ball ? R - Math.sqrt(Math.max(0, R * R - r * r)) : 0);
+  for (let b = -n; b <= n; b++) for (let a = -n; a <= n; a++) { const r = Math.hypot(a, b) * c; if (r <= R + 0.7 * c) near.push([a, b, up(Math.max(0, r - 0.7 * c)), r + c > R ? (ball && r <= R ? R : Infinity) : up(r + c)]); }
+  const over = (i, j, f, s, pick) => { let v = s; for (const [a, b, z, w] of near) { const x = i + a, y = j + b; if (x >= 0 && y >= 0 && x < grid.nx && y < grid.ny) v = pick(v, f(x, y, z, w)); } return v; };
+  const tip = (i, j) => {
+    const k = j * grid.nx + i; if (ball && target[k] <= -height + 1e-4) return Infinity; // beyond the edge nothing is known about the floor
+    if (!tips.has(k)) tips.set(k, over(i, j, (x, y, z) => target[y * grid.nx + x] - z, -Infinity, Math.max)); return tips.get(k);
+  };
+  return (i, j) => over(i, j, (x, y, _z, w) => (w === Infinity ? w : tip(x, y) + w), Infinity, Math.min);
+}
+/** Compares the machined stock with the design, ignoring one grid step around edges. Depths in mm. later: what is still closed may be opened from the other side; reach: [{ d, ball }], the tools whose radius stays in inside corners. */
+export function compare(grid, target, height, cones = [], { later = false, reach = [] } = {}) {
+  const lows = reach.map((t) => reachOf(grid, target, height, t)); let over = 0, left = 0, bad = 0, checked = 0;
   for (let j = 2; j < grid.ny - 2; j++) for (let i = 2; i < grid.nx - 2; i++) {
     const k = j * grid.nx + i; let lo = Infinity, hi = -Infinity;
     for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const v = target[k + b * grid.nx + a]; if (v < lo) lo = v; if (v > hi) hi = v; }
     const x = grid.x0 + i * grid.cell, y = grid.y0 + j * grid.cell, z = grid.h[k]; checked++;
     const cone = cones.some((c) => Math.hypot(x - c.x, y - c.y) <= c.r + grid.cell);
-    const o = lo > -height + 1e-4 && !cone ? lo - z : 0, l = z - hi;
+    const o = lo > -height + 1e-4 && !cone ? lo - z : 0; let l = later && lo <= -height + 1e-4 ? 0 : z - hi; if (l > 0.05 && lows.length) l = Math.max(0, z - Math.max(hi, ...lows.map((f) => f(i, j))));
     if (o > over) over = o; if (l > left) left = l; if (o > 0.05 || l > 0.05) bad++;
   }
   return { overcut: over, leftover: left, badShare: bad / checked };

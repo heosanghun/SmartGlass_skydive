@@ -27,6 +27,7 @@ function inside(poly, x, y) {
 export class Region {
   constructor({ outline, islands }) {
     const o = edges(outline), is = islands.map(edges); this.all = [o, ...is].flat(); this.o = flatten(o); this.is = is.map(flatten);
+    const turn = (p) => Math.sign(p.reduce((s, [x, y], i) => { const [u, v] = p[(i + 1) % p.length]; return s + x * v - u * y; }, 0)); this.paths = [{ es: o, keep: turn(this.o) }, ...is.map((es, i) => ({ es, keep: -turn(this.is[i]) }))];
     const xs = this.o.map((p) => p[0]), ys = this.o.map((p) => p[1]);
     this.box = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
   }
@@ -34,6 +35,12 @@ export class Region {
   at(x, y) {
     let d = Infinity; for (const e of this.all) { const v = toEdge(e, x, y); if (v < d) d = v; }
     return inside(this.o, x, y) && !this.is.some((p) => inside(p, x, y)) ? d : -d;
+  }
+  /** Sharp inside corners that a round tool cannot fill, where counts(x, y) is true: [[x, y]]. */
+  corners(counts) {
+    const heading = (e, end) => (e.r === undefined ? Math.atan2(e.dy, e.dx) : e.a0 + (end ? e.sweep : 0) + (Math.sign(e.sweep) * Math.PI) / 2), out = [];
+    for (const { es, keep } of this.paths) es.forEach((e, i) => { const n = es[(i + 1) % es.length]; let t = heading(n, false) - heading(e, true); t = Math.atan2(Math.sin(t), Math.cos(t)); if (t * keep > 0.1 && counts(e.q.x, e.q.y)) out.push([e.q.x, e.q.y]); });
+    return out;
   }
   field() {
     if (this.f) return this.f;

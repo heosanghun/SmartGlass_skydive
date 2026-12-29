@@ -14,6 +14,7 @@ test('impossible parts are rejected', () => {
   assert.match(change(plate, (s) => { s.pockets[0].corner_radius = 12; }), /코너 R/);
   assert.match(change(plate, (s) => { s.holes[0].cbore_depth = 15; }), /카운터보어가 구멍보다/);
   assert.match(change(plate, (s) => { s.base.length = 5000; }), /범위/);
+  assert.match(change(plate, (s) => { s.pockets = []; s.cavities = [{ depth: 8, outline: [[-20, -10], [20, -10], [20, 10], [-20, 10]].map(([x, y]) => ({ x, y, bulge: 0 })), islands: [], floor: { type: 'slope', x: -20, y: 0, angle: 0, size: 40, end_depth: 8 } }]; }), /기울지 않습니다/);
   assert.match(change(flange, (s) => { s.holes[1].x = 38; }), /소재 밖/);
   assert.match(change(flange, (s) => { s.corners.size = 20; }), /모서리/);
 });

@@ -94,8 +94,9 @@ test('small print is cut out of the original at the named cells and looked at ag
   const red = await sharp({ create: { width: 250, height: 250, channels: 3, background: '#f00' } }).png().toBuffer();
   await sharp({ create: { width: 3000, height: 4000, channels: 3, background: '#fff' } }).composite([{ input: red, left: 500, top: 1000 }]).jpeg().toFile(original); await sharp(original).resize(1176).jpeg().toFile(look1); // cell C5
   const asked = [], reply = (closer) => ({ ...note, closer });
-  assert.deepEqual(await examine([look1], { kind: 'photo', original }, async (q) => { asked.push(q.images.map((f) => path.basename(f))); return reply(asked.length === 1 ? [{ from: 'C5', to: 'C5' }] : []); }), note);
-  assert.deepEqual(asked, [['look-1.jpg', 'grid.jpg'], ['look-1.jpg', 'look-2.jpg']]);
+  assert.deepEqual(await examine([look1], { kind: 'photo', original }, async (q) => { asked.push(q.images.map((f) => path.basename(f))); if (q.schema.properties.views) return { views: [{ picture: 1, view: 'section', from: 'A1', to: 'D4' }, { picture: 1, view: 'plan', from: 'F6', to: 'K11' }] }; return reply(asked.length === 1 ? [{ from: 'C5', to: 'C5' }] : []); }), note);
+  assert.deepEqual(asked, [['look-1.jpg', 'grid.jpg'], ['grid-2.jpg'], ['look-1.jpg', 'look-2.jpg', 'look-3.jpg', 'look-4.jpg']]);
+  const plan = await sharp(path.join(dir, 'plan.jpg')).stats(); assert.ok(plan.channels[0].mean > 240 && plan.channels[1].mean < 60, 'the plan view is cut out of the middle of the enlarged part');
   const { data, info } = await sharp(path.join(dir, 'look-2.jpg')).raw().toBuffer({ resolveWithObject: true }), at = (x, y) => [...data.subarray((Math.round(y * info.height) * info.width + Math.round(x * info.width)) * info.channels).subarray(0, 3)];
   assert.ok(at(0.5, 0.5)[1] < 60 && at(0.25, 0.25)[1] < 60 && at(0.05, 0.05)[1] > 200, 'the red cell fills the middle'); assert.ok(info.width >= 1100);
   assert.equal((await enlarge(original, [{ from: 'L16', to: 'P16' }], dir)).length, 1); // past the edge of an upright photo: cut to what exists

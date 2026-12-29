@@ -111,7 +111,7 @@ function facts(r) {
 /** Shows one feature in the list and on the part at once. */
 function point(i) {
   const on = callouts.on === i ? -1 : i; callouts.mark(on); $('facts').querySelectorAll('button').forEach((b, k) => b.setAttribute('aria-pressed', k === on));
-  if (on >= 0 && $('drawing').hidden === false) mode(false); draw();
+  if (on >= 0 && $('drawing').hidden === false) mode(false); const below = Boolean(callouts.list[on]?.below); if (on >= 0 && below !== camera.position.z < 0) { if (below) from('bottom'); else fit(); } draw(); // what is cut from the underside is seen from below
 }
 
 const ICON = { busy: 'rotate', ok: 'check', wait: 'alert', error: 'fault', '': 'wait' };

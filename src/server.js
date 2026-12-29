@@ -258,7 +258,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
         const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
         return sendFile(res, path.join(ROOT, 'public', PAGES[pathname]), { 'content-security-policy': CSP.replace('IMPORTMAP', createHash('sha256').update(map).digest('base64')) });
       }
-      const asset = /^\/((?:tablet|voice|app|live|wake|learn|notes|gcode|cutsim|callouts|machine(?:-model|-sound)?)\.js|(?:style|machine)\.css|icons\.svg)$/.exec(pathname);
+      const asset = /^\/((?:tablet|voice|app|live|wake|learn|notes|gcode|cutsim|floor|callouts|machine(?:-model|-sound)?)\.js|(?:style|machine)\.css|icons\.svg)$/.exec(pathname);
       if (asset) return sendFile(res, path.join(ROOT, 'public', asset[1]));
       return json(res, 404, { error: 'not found' });
     } catch (e) {

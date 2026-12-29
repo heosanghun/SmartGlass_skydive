@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from '/three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from '/three/examples/jsm/environments/RoomEnvironment.js';
 import { readProgram, toolTable, RAPID, CHANGE_S } from '/gcode.js';
-import { Stock, heightsFromStl, compare, turnedDesign } from '/cutsim.js';
+import { Stock, heightsFromStl, compare } from '/cutsim.js';
 import { makeMachine, makeTool, HOLDER } from '/machine-model.js';
 import { MachineSound } from '/machine-sound.js';
 import { live } from '/live.js';
@@ -146,8 +146,8 @@ function finish() {
   if (finished) return; finished = true; playing = false; playLabel('다시 가공');
   const box = $('result'), h = document.createElement('h2'), p = document.createElement('p'), q = document.createElement('p'); h.textContent = side === 2 ? '2차 가공 완료' : '1차 가공 완료';
   if (design) {
-    const c = compare(grid, design, job.height, job.cones), ok = c.overcut < 0.05 && c.leftover < 0.05;
-    p.className = ok ? 'good' : 'bad'; p.textContent = ok ? `원래 도면과 일치합니다. 더 깎인 곳 ${mm(c.overcut)}mm, 덜 깎인 곳 ${mm(c.leftover)}mm` : `원래 도면과 다른 곳이 ${(c.badShare * 100).toFixed(2)}% 있습니다. 더 깎인 깊이 최대 ${mm(c.overcut)}mm, 남은 높이 최대 ${mm(c.leftover)}mm`;
+    const c = compare(grid, design, job.height, job.cones, job), ok = c.overcut < 0.05 && c.leftover < 0.05;
+    p.className = ok ? 'good' : 'bad'; p.textContent = ok ? `원래 도면과 일치합니다${job.reach?.length ? '(공구가 둥글어 남는 구석 제외)' : ''}. 더 깎인 곳 ${mm(c.overcut)}mm, 덜 깎인 곳 ${mm(c.leftover)}mm` : `원래 도면과 다른 곳이 ${(c.badShare * 100).toFixed(2)}% 있습니다. 더 깎인 깊이 최대 ${mm(c.overcut)}mm, 남은 높이 최대 ${mm(c.leftover)}mm`;
   } else p.textContent = '도면과 비교하지 못했습니다.';
   q.className = 'note'; q.textContent = `기계 시간으로 ${clock(prog.seconds)}, 공구 ${job.tools.length}개, 깎아낸 양 ${(grid.removed / 1000).toFixed(1)}cm³. 측정 간격 ${grid.cell.toFixed(2)}mm의 화면 계산값입니다.`;
   box.replaceChildren(h, p, q); if (side === 1) { const b = document.createElement('button'); b.className = 'go'; b.textContent = '뒤집어서 바닥 깎기'; b.onclick = () => open(revShown, named, 2); box.append(b); } box.hidden = false; view('part'); controls.autoRotate = true;
@@ -237,8 +237,8 @@ async function open(rev, name, which = 1) {
     const res = await fetch(`/api/program/${rev}${which === 2 ? '-2' : ''}`), next = await res.json(); if (!res.ok) throw new Error(next.error);
     const stl = await fetch(`/parts/${rev}/part.stl`).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null), done = which === 2 ? first ?? await firstSide(rev) : null; if (mine !== turn) return;
     if (m) { scene.remove(m.root); m.root.traverse((o) => { o.geometry?.dispose(); }); stockMesh.material.dispose(); tex.h.dispose(); tex.mark.dispose(); }
-    job = null; side = which; prog = readProgram(next.gcode); tools = toolTable(next.tools, prog.moves); grid = new Stock(next.stock); design = stl && heightsFromStl(stl, grid, next.height);
-    if (done) { grid.turnOver({ first: done, height: next.height }); design &&= turnedDesign(design, grid, next.height); }
+    job = null; side = which; prog = readProgram(next.gcode); tools = toolTable(next.tools, prog.moves); grid = new Stock(next.stock); design = stl && heightsFromStl(stl, grid, next.height, which === 2);
+    if (done) grid.turnOver({ first: done, height: next.height });
     m = makeMachine(next); scene.add(m.root); meshes = new Map(next.tools.map((t) => { const g = makeTool(t); m.head.add(g); return [t.n, g]; })); job = next; makeStock(); makeParticles();
     index = 0; time = 0; finished = false; shownLine = -1; shownOp = -2; pos = { x: 0, y: 0, z: 150 }; $('result').hidden = true; $('empty').hidden = true; $('name').textContent = name;
     schedule(next.ops);
