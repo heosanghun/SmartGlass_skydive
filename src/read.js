@@ -64,8 +64,8 @@ const plain = ({ working, readings, ...r }) => ({ ...r, ...(readings && { readin
  *  The words are the plain request, or what the operator answered to a question about the drawing. */
 export async function readTwice(interpret, { note, files, earlier, patient }, lessons, { text = '이 도면대로 만들어 줘', current = null, recent = [], measure = realMeasure } = {}) {
   const plan = [path.join(path.dirname(files[0] ?? ''), 'plan.jpg')].find((f) => existsSync(f));
-  const measured = plan && existsSync(`${plan}.json`) ? JSON.parse(readFileSync(`${plan}.json`, 'utf8')).measured : null; if (measured?.lines.length) note = { ...note, measured };
-  const put = (photo) => interpret(text, current, recent, photo, lessons).then(good, (err) => { console.error('reading:', err.message); return null; });
+  const measured = () => (plan && existsSync(`${plan}.json`) ? JSON.parse(readFileSync(`${plan}.json`, 'utf8')).measured : null); // known from the start, or since a first part met the outer edge
+  const put = (photo) => interpret(text, current, recent, measured() ? { ...photo, note: { ...photo.note, measured: measured() } } : photo, lessons).then(good, (err) => { console.error('reading:', err.message); return null; });
   // What the first look noted and how an earlier reading reasoned can mislead: one reader does not get to see it.
   const ask = async (n, e, tag) => { const photo = { note: n, files, ...(patient && { patient }), ...(e && { earlier: e }) }; return corrected(put, photo, await put(photo), plan, measure, tag); };
   const notes = [note, { ...note, details: [], unclear: [] }]; let [a, b] = await Promise.all([ask(notes[0], earlier, 'a'), ask(notes[1], earlier && plain(earlier), 'b')]);

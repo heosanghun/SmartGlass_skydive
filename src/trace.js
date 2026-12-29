@@ -51,7 +51,7 @@ export function shapes(points, most = 90) {
   while (out.length < most && left.length > 20) {
     tries = tries.slice(0, 1500); more(9000); const few = left.filter((_, i) => i % 3 === 0); for (const o of tries) { const s = run(o, few); o.v = s ? s.length - (o.r ? 0.6 : 0) : 0; } tries.sort((a, b) => b.v - a.v);
     let best = null; for (const o of tries.slice(0, 12)) { let c = o, s = null; for (let n = 0; n < 3; n++) { s = run(c, left); if (!s) break; const mine = left.filter((p) => on(c, p) && within(c, s, p)); if (mine.length < 8) { s = null; break; } c = refit(c, mine); } s = s && run(c, left); if (s && (!best || s.length - (c.r ? 0.6 : 0) > best.s.length - (best.c.r ? 0.6 : 0))) best = { c, s }; }
-    if (!best || best.s.length < SHORT) break; const { c, s } = best, whole = Boolean(c.r) && s.length > 0.93 * TAU * c.r, end = (v) => (c.r ? [c.x + c.r * Math.cos(v / c.r), c.y + c.r * Math.sin(v / c.r)] : [c.x - c.ny * v, c.y + c.nx * v]);
+    if (!best || best.s.length < SHORT) break; const { c, s } = best, whole = Boolean(c.r) && s.length > 0.86 * TAU * c.r, end = (v) => (c.r ? [c.x + c.r * Math.cos(v / c.r), c.y + c.r * Math.sin(v / c.r)] : [c.x - c.ny * v, c.y + c.nx * v]);
     const mine = left.filter((p) => on(c, p) && within(c, s, p)); out.push({ ...c, length: s.length, whole, ends: [end(s.from), end(s.to)], strong: mine.map((p) => p.s).sort((a, b) => a - b)[mine.length >> 1] });
     for (const p of mine) gone.add(p); left = left.filter((p) => !gone.has(p)); tries = tries.filter((o) => o.v >= SHORT / 2 && o !== c);
   }
@@ -66,51 +66,86 @@ function meet(a, b, p) {
   const l = a.r ? b : a, c = a.r ? a : b, f = foot(l, [c.x, c.y]), d = dist(f, [c.x, c.y]); if (d > c.r + 0.5) return null; if (d > c.r - 0.3) return f; const e = Math.sqrt(c.r * c.r - d * d); return nearest([[f[0] - l.ny * e, f[1] + l.nx * e], [f[0] + l.ny * e, f[1] - l.nx * e]], p);
 }
 const REACH = 2.6; // mm between the end of a measured line and the corner it belongs to
-/** Ways to join the shapes into outlines, the likeliest first: [{ closed, points: [{ x, y, bulge }], share }]. An open one starts and ends on the outer edge. A line of the part ends where the next one starts; dimension lines and leaders cross them or end in nothing. */
-export function outlines(all, half, most = 14) {
-  const lines = all.filter((s) => !s.whole && s.length < 200), out = all.filter((s) => s.whole).map((s) => ({ closed: true, share: 1, length: s.length, circle: s }));
-  const where = (s, p) => { if (!s.r) return (p[1] - s.y) * s.nx - (p[0] - s.x) * s.ny; let v = turn(Math.atan2(p[1] - s.y, p[0] - s.x)) * s.r; const full = TAU * s.r, mid = (s.a + s.b) / 2; while (v - mid > full / 2) v -= full; while (mid - v > full / 2) v += full; return v; };
+const sidesOf = (half) => [{ x: half[0], y: 0, nx: 1, ny: 0 }, { x: -half[0], y: 0, nx: 1, ny: 0 }, { x: 0, y: half[1], nx: 0, ny: 1 }, { x: 0, y: -half[1], nx: 0, ny: 1 }];
+/** How far along the shape a point lies, in mm; its own ends are at a and b. */
+function where(s, p) { if (!s.r) return (p[1] - s.y) * s.nx - (p[0] - s.x) * s.ny; let v = turn(Math.atan2(p[1] - s.y, p[0] - s.x)) * s.r; const full = TAU * s.r, mid = (s.a + s.b) / 2; while (v - mid > full / 2) v -= full; while (mid - v > full / 2) v += full; return v; }
+/** Finds the corners where the shapes meet each other or the outer edge: s.nodes = [{ p, v (where on s), to (the other shape) or rim }]. */
+export function joints(all, half) {
+  const lines = all.filter((s) => !s.whole), past = (s, v) => (v < s.a ? s.a - v : v > s.b ? v - s.b : 0), atEnd = (s, v) => Math.min(Math.abs(v - s.a), Math.abs(v - s.b)) < REACH;
   for (const s of lines) { s.a = 0; s.b = 0; if (s.r) { s.a = turn(Math.atan2(s.ends[0][1] - s.y, s.ends[0][0] - s.x)) * s.r; s.b = s.a + s.length; } else { s.a = where(s, s.ends[0]); s.b = where(s, s.ends[1]); } s.nodes = []; }
-  const sides = [{ x: half[0], y: 0, nx: 1, ny: 0 }, { x: -half[0], y: 0, nx: 1, ny: 0 }, { x: 0, y: half[1], nx: 0, ny: 1 }, { x: 0, y: -half[1], nx: 0, ny: 1 }], node = (p, x) => ({ p, ...x });
-  const past = (s, v) => (v < s.a ? s.a - v : v > s.b ? v - s.b : 0), atEnd = (s, v) => Math.min(Math.abs(v - s.a), Math.abs(v - s.b)) < REACH;
   lines.forEach((s, i) => {
-    for (const t of lines.slice(i + 1)) { const spots = new Map(); for (const p of [...s.ends, ...t.ends]) { const m = meet(s, t, p); if (m) spots.set(m.map((v) => v.toFixed(1)).join(), m); } for (const m of spots.values()) { const u = where(s, m), v = where(t, m); if (past(s, u) > REACH || past(t, v) > REACH || (!atEnd(s, u) && !atEnd(t, v))) continue; s.nodes.push(node(m, { v: u, to: t, w: v })); t.nodes.push(node(m, { v, to: s, w: u })); } }
-    for (const e of sides) for (const p of s.ends) if (Math.abs((p[0] - e.x) * e.nx + (p[1] - e.y) * e.ny) < 1.2) { const m = meet(s, e, p); if (m && dist(m, p) < REACH) s.nodes.push(node(m, { v: where(s, m), rim: true })); }
+    for (const t of lines.slice(i + 1)) { const spots = new Map(); for (const p of [...s.ends, ...t.ends]) { const m = meet(s, t, p); if (m) spots.set(m.map((v) => v.toFixed(1)).join(), m); } for (const m of spots.values()) { const u = where(s, m), v = where(t, m); if (past(s, u) > REACH || past(t, v) > REACH || (!atEnd(s, u) && !atEnd(t, v))) continue; s.nodes.push({ p: m, v: u, to: t }); t.nodes.push({ p: m, v, to: s }); } }
+    for (const e of sidesOf(half)) for (const p of s.ends) if (Math.abs((p[0] - e.x) * e.nx + (p[1] - e.y) * e.ny) < 1.2) { const m = meet(s, e, p); if (m && dist(m, p) < REACH) s.nodes.push({ p: m, v: where(s, m), rim: true }); }
   });
-  const seen = new Set(); let steps = 0;
-  const go = (start, s, v, path, used, total) => { // walks on from place v of shape s
-    if (path.length > 26 || ++steps > 400_000) return;
-    for (const n of s.nodes) {
-      const way = n.v - v; if (Math.abs(way) < 0.4) continue; const next = [...path, { s, from: v, to: n.v, p: n.p }], len = used + Math.min(Math.abs(way), s.length), sum = total + s.length;
-      if (len < 0.6 * sum - 8) continue; if (n.rim) { if (start.rim) keep(next, false, len / sum, len, start); continue; }
-      if (n.to === start.s && !start.rim && Math.abs(n.w - start.v) < 0.4) { keep(next, true, len / sum, len, start); continue; }
-      if (path.some((q) => q.s === n.to) || n.to === s || n.to === start.s) continue; go(start, n.to, n.w, next, len, sum);
+  return all;
+}
+/** Without the pieces that lead nowhere, such as the dashes of a centre line: a line of the part goes on at both of its ends. */
+export function connected(all, half) {
+  let left = all; for (let n = -1; n !== left.length;) {
+    n = left.length; const here = new Set(left), goesOn = (s, e) => { const v = e ? s.b : s.a, p = s.ends[e]; return s.nodes.some((m) => (m.rim || here.has(m.to)) && Math.abs(m.v - v) < REACH + 0.5) || left.some((t) => t !== s && !t.whole && t.ends.some((q) => dist(p, q) < 4 && !straight(s, t))) || toEdge(s, e, half) < 6; };
+    left = left.filter((s) => s.whole || (goesOn(s, 0) && goesOn(s, 1)));
+  }
+  return left;
+}
+/** How far it is from an end of the shape straight ahead to the outer edge. */
+function toEdge(s, e, half) { const p = s.ends[e], d = ahead(s, e); return Math.min(...sidesOf(half).map((q) => { const c = d[0] * q.nx + d[1] * q.ny, v = Math.abs(c) < 0.3 ? -1 : ((q.x - p[0]) * q.nx + (q.y - p[1]) * q.ny) / c; return v > 0 ? v : Infinity; })); }
+const ahead = (s, e) => { const p = s.ends[e], u = s.r ? [-(p[1] - s.y) / s.r, (p[0] - s.x) / s.r] : [-s.ny, s.nx]; return e ? u : u.map((v) => -v); };
+const straight = (s, t) => !s.r && !t.r && Math.abs(s.nx * t.nx + s.ny * t.ny) > 0.995 && Math.abs((t.x - s.x) * s.nx + (t.y - s.y) * s.ny) < 0.3; // two dashes of one line
+/** Joins the lines of the part into outlines: [{ closed, points: [{ x, y, bulge }] }]. An open one starts and ends on the outer edge. Lines may run on past their corner; a short piece that was not found is bridged. */
+export function assemble(lines, half) {
+  const out = lines.filter((s) => s.whole).map(({ x, y, r }) => ({ closed: true, points: [[r, 0], [0, r], [-r, 0], [0, -r]].map(([u, v]) => ({ x: x + u, y: y + v, bulge: Math.tan(Math.PI / 8) })) })), open = lines.filter((s) => !s.whole), joint = new Map(open.map((s) => [s, [null, null]]));
+  const end = (s, v) => (Math.abs(v - s.a) < Math.abs(v - s.b) ? 0 : 1), off = (s, v) => Math.min(Math.abs(v - s.a), Math.abs(v - s.b)), free = (s, e) => !joint.get(s)[e], set = (s, e, x) => { joint.get(s)[e] = x; };
+  const pairs = []; for (const s of open) for (const m of s.nodes) if (m.to && joint.has(m.to) && open.indexOf(m.to) > open.indexOf(s)) { const w = where(m.to, m.p); pairs.push({ s, t: m.to, e: end(s, m.v), f: end(m.to, w), p: m.p, cost: off(s, m.v) + off(m.to, w) }); }
+  for (const { s, t, e, f, p } of pairs.sort((a, b) => a.cost - b.cost)) if (free(s, e) && free(t, f)) { set(s, e, { to: t, end: f, p }); set(t, f, { to: s, end: e, p }); }
+  const loose = () => open.flatMap((s) => [0, 1].filter((e) => free(s, e)).map((e) => ({ s, e, p: s.ends[e] })));
+  for (const { s, e } of loose()) { const m = s.nodes.find((n) => n.rim && end(s, n.v) === e); if (m) set(s, e, { rim: true, p: m.p }); }
+  const gaps = loose(), near = gaps.flatMap((a, i) => gaps.slice(i + 1).filter((b) => b.s !== a.s).map((b) => ({ a, b, d: dist(a.p, b.p) }))).filter((g) => g.d < 6).sort((x, y) => x.d - y.d);
+  for (const { a, b } of near) if (free(a.s, a.e) && free(b.s, b.e)) { set(a.s, a.e, { to: b.s, end: b.e, p: a.p }); set(b.s, b.e, { to: a.s, end: a.e, p: b.p }); }
+  for (const { s, e, p } of loose()) { // on straight ahead to the outer edge
+    const v = toEdge(s, e, half), d = ahead(s, e); if (v < 6) set(s, e, { rim: true, p, on: [p[0] + d[0] * v, p[1] + d[1] * v] });
+  }
+  const left = new Set(open), walk = (s, e) => { // from end e of s to its other end and on
+    const points = [], start = s, first = joint.get(s)[e]; if (first?.on) points.push({ x: first.on[0], y: first.on[1], bulge: 0 });
+    for (let from = first?.p ?? s.ends[e]; ;) {
+      left.delete(s); const next = joint.get(s)[1 - e], to = next?.p ?? s.ends[1 - e]; points.push({ x: from[0], y: from[1], bulge: s.r ? Math.tan((where(s, to) - where(s, from)) / s.r / 4) : 0 });
+      const stop = !next?.to || !left.has(next.to), there = next?.to ? joint.get(next.to)[next.end].p : to; if (dist(there, to) > 0.05) points.push({ x: to[0], y: to[1], bulge: 0 });
+      if (stop) { if (next?.to === start) return { closed: true, points }; points.push({ x: to[0], y: to[1], bulge: 0 }); if (next?.on) points.push({ x: next.on[0], y: next.on[1], bulge: 0 }); return { closed: false, whole: Boolean(first?.rim && next?.rim), points }; }
+      s = next.to; e = next.end; from = there;
     }
   };
-  const keep = (path, closed, share, length, start) => { if (length < 6 || share < 0.7) return; const key = path.map((q) => lines.indexOf(q.s)).sort((a, b) => a - b).join(); if (seen.has(key)) return; seen.add(key); out.push({ closed, share, length, points: draw(path, start.p, closed) }); };
-  const draw = (path, first, closed) => { let p = first; const pts = path.map((q) => { const o = { x: p[0], y: p[1], bulge: q.s.r ? Math.tan((q.to - q.from) / q.s.r / 4) : 0 }; p = q.p; return o; }); if (!closed) pts.push({ x: p[0], y: p[1], bulge: 0 }); return pts; };
-  for (const s of lines) for (const n of s.nodes) if (n.rim) go({ rim: true, p: n.p, s }, s, n.v, [], 0, 0);
-  for (const s of lines) for (const n of s.nodes) if (!n.rim) go({ s, v: n.v, p: n.p }, s, n.v, [], 0, 0);
-  for (const o of out) if (o.circle) o.points = [0, 1, 2, 3].map((i) => ({ x: o.circle.x + o.circle.r * Math.cos((i * TAU) / 4), y: o.circle.y + o.circle.r * Math.sin((i * TAU) / 4), bulge: Math.tan(Math.PI / 8) }));
-  return out.sort((a, b) => b.share - a.share || b.length - a.length).slice(0, most);
+  for (const s of open) for (const e of [0, 1]) if (left.has(s) && !joint.get(s)[e]?.to) out.push(walk(s, e));
+  for (const s of open) if (left.has(s)) out.push(walk(s, 0));
+  return out;
 }
-/** Everything together. Lines drawn much thinner than the outer edge of the part (dimensions, leaders) do not count. */
+/** Everything together: { strong, shapes }. Lines drawn much thinner than the outer edge of the part (dimensions, leaders) do not count. */
 export function trace(picture, half) {
   const all = ridges(picture), rim = all.filter((p) => (Math.abs(Math.abs(p.x) - half[0]) < 0.25 && Math.abs(p.y) < half[1] && Math.abs(p.nx) > 0.97) || (Math.abs(Math.abs(p.y) - half[1]) < 0.25 && Math.abs(p.x) < half[0] && Math.abs(p.ny) > 0.97)).map((p) => p.s).sort((a, b) => a - b), strong = rim[rim.length >> 1] ?? 0;
   const points = all.filter((p) => p.s > 0.5 * strong && Math.abs(p.x) < half[0] - 0.3 && Math.abs(p.y) < half[1] - 0.3);
-  const found = shapes(points); return { strong, shapes: found, outlines: outlines(found.filter((s) => s.strong > 0.55 * strong && !(s.r < 1.2)), half) };
+  const found = connected(joints(shapes(points).filter((s) => !(s.r < 1.2)), half), half), here = new Set(found); for (const s of found) if (s.nodes) s.nodes = s.nodes.filter((m) => m.rim || here.has(m.to));
+  return { strong, shapes: found };
 }
 
 const mm = (v) => String(Math.round(v * 10) / 10 || 0), at = ([x, y]) => `(${mm(x)}, ${mm(y)})`;
-/** What was measured in words, for a reader who knows what the numbers on the drawing mean: { lines, outlines }. */
-export function inWords({ shapes: all, outlines: joined, strong }) {
+/** What was measured, one line of words for each shape. */
+export function inWords({ shapes: all, strong }) {
   const id = new Map(all.map((s, i) => [s, i + 1]));
-  const lines = all.filter((s) => !(s.r < 1.2)).map((s) => {
+  return all.map((s) => {
     const n = `#${id.get(s)}`, dark = `dark ${(s.strong / strong).toFixed(1)}`; if (s.whole) return `${n} circle centre ${at([s.x, s.y])} R${mm(s.r)}, ${dark}`;
-    const meets = []; for (const m of [...(s.nodes ?? [])].sort((a, b) => a.v - b.v)) if (!meets.some((o) => o.to === m.to && Math.abs(o.v - m.v) < 0.5)) meets.push(m);
-    const joints = meets.length ? `; meets ${meets.map((m) => `${m.rim ? 'outer edge' : `#${id.get(m.to)}`} at ${at(m.p)}`).join(', ')}` : ''; if (!s.r) return `${n} line ${at(s.ends[0])} to ${at(s.ends[1])}, ${dark}${joints}`;
-    const a = (s.a + s.b) / 2 / s.r, first = meets.filter((m) => Math.abs(m.v - s.a) < REACH), last = meets.filter((m) => Math.abs(m.v - s.b) < REACH), bulges = [...new Set(first.flatMap((p) => last.filter((q) => q.v - p.v > 1).map((q) => `${at(p.p)} to ${at(q.p)} bulge ${Math.tan((q.v - p.v) / s.r / 4).toFixed(2)}`)))].slice(0, 4);
-    return `${n} arc ${at(s.ends[0])} counter-clockwise through ${at([s.x + s.r * Math.cos(a), s.y + s.r * Math.sin(a)])} to ${at(s.ends[1])}, centre ${at([s.x, s.y])} R${mm(s.r)}, ${dark}${joints}${bulges.length ? `; ${bulges.join(', ')}` : ''}`;
+    const meets = []; for (const m of [...s.nodes].sort((a, b) => a.v - b.v)) if (!meets.some((o) => o.to === m.to && Math.abs(o.v - m.v) < 0.5)) meets.push(m);
+    const corners = meets.length ? `; meets ${meets.map((m) => `${m.rim ? 'outer edge' : `#${id.get(m.to)}`} at ${at(m.p)}`).join(', ')}` : ''; if (!s.r) return `${n} line ${at(s.ends[0])} to ${at(s.ends[1])}, ${dark}${corners}`;
+    const a = (s.a + s.b) / 2 / s.r; return `${n} arc ${at(s.ends[0])} counter-clockwise through ${at([s.x + s.r * Math.cos(a), s.y + s.r * Math.sin(a)])} to ${at(s.ends[1])}, centre ${at([s.x, s.y])} R${mm(s.r)}, ${dark}${corners}`;
   });
-  return { lines, outlines: joined.filter((o) => !o.circle && o.share > 0.86).map((o) => `${o.closed ? 'closed' : 'from edge to edge'}: ${o.points.map((p) => `${at([p.x, p.y])}${p.bulge ? ` bulge ${p.bulge.toFixed(3)}` : ''}`).join(' ')}`) };
+}
+/** An outline in words: its corners, and for every arc the bulge, radius and centre. */
+export const outlineInWords = ({ closed, whole, points }) => `${closed ? 'closed' : whole ? 'from outer edge to outer edge' : 'a stretch whose ends were not found'}: ${points.map((p, i) => { const q = points[(i + 1) % points.length], d = dist([p.x, p.y], [q.x, q.y]), r = p.bulge ? (d * (1 + p.bulge ** 2)) / (4 * Math.abs(p.bulge)) : 0; return `${at([p.x, p.y])}${p.bulge ? ` bulge ${p.bulge.toFixed(4)} [R${mm(r)}]` : ''}`; }).join(' ')}`;
+/** The shapes in colour with their numbers, as SVG elements. X, Y: from mm to pixels. */
+export function numbered(all, X, Y) {
+  const colours = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#008080', '#9a6324', '#d0009a'], lines = [], labels = [];
+  all.forEach((s, i) => {
+    const c = colours[i % 8], N = 24, start = s.whole ? 0 : Math.atan2(s.ends[0][1] - s.y, s.ends[0][0] - s.x), points = s.r ? Array.from({ length: N + 1 }, (_, q) => { const a = start + ((s.length / s.r) * q) / N; return [s.x + s.r * Math.cos(a), s.y + s.r * Math.sin(a)]; }) : s.ends;
+    const [x, y] = s.r ? points[N / 2] : [0, 1].map((d) => 0.55 * s.ends[0][d] + 0.45 * s.ends[1][d]), n = String(i + 1), w = 12 + 10 * n.length;
+    lines.push(`<path d="M${points.map(([u, v]) => `${X(u).toFixed(1)} ${Y(v).toFixed(1)}`).join('L')}" fill="none" stroke="${c}" stroke-width="3" opacity=".75"/>`);
+    labels.push(`<rect x="${X(x) - w / 2}" y="${Y(y) - 10}" width="${w}" height="20" rx="4" fill="#fff" stroke="${c}"/><text x="${X(x)}" y="${Y(y) + 6}" text-anchor="middle" fill="${c}" font-weight="bold">${n}</text>`);
+  });
+  return lines.join('') + labels.join('');
 }

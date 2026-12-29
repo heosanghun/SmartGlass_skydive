@@ -9,11 +9,11 @@ const MODEL = process.env.CLAUDE_MODEL ?? 'sonnet';
 export const CAREFUL = process.env.CLAUDE_DRAWING_MODEL ?? process.env.CLAUDE_MODEL ?? 'opus';
 let cwd;
 /** Ask Claude Code for a structured reply, optionally about pictures (JPEG files). It runs without tools, so it can only answer, not act. */
-export async function ask({ system, schema, text, images = [], timeout = 90_000, model = MODEL }) {
+export async function ask({ system, schema, text, images = [], timeout = 90_000, model = MODEL, effort }) {
   cwd ??= mkdtempSync(path.join(os.tmpdir(), 'skydive-')); // empty folder: no project context leaks in
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'CLAUDECODE' && k !== 'CLAUDE_CODE_ENTRYPOINT'));
   const pictures = await Promise.all(images.map(async (f) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: (await readFile(f)).toString('base64') } })));
-  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', model, '--tools', '', '--strict-mcp-config', '--setting-sources', '',
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', model, ...(effort ? ['--effort', effort] : []), '--tools', '', '--strict-mcp-config', '--setting-sources', '',
     '--no-session-persistence', '--disable-slash-commands', '--system-prompt', system, '--json-schema', JSON.stringify(schema)];
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.CLAUDE_BIN ?? 'claude', args, { cwd, env, windowsHide: true });

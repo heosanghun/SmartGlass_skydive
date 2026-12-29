@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import { surface } from './learn/grade.js';
 import { edges } from './region.js';
-import { inWords, trace } from './trace.js';
+import { inWords, numbered, trace } from './trace.js';
 
 const GOOD = 0.88; // share of a line that must have ink under it
 const NEAR = 0.15; // mm to either side of an edge, to see whether there is a step
@@ -69,7 +69,7 @@ export function fit(spec, picture, near = null, many = 0) {
   const ok = 2, result = ([value, corners]) => { const m = mapping(corners); return { score: value, corners, map: ([x, y]) => m(x / half[0], y / half[1]), lines: lines.map((l) => ({ ...l, share: l.points.filter(([x, y]) => at(m(x / half[0], y / half[1])) <= ok).length / l.points.length })) }; };
   if (many) return done.map(result); return done.length ? result(done[0]) : { score: 0, corners: [], map: () => [0, 0], lines: [] };
 }
-const scale = (half) => { const pad = Math.max(...half) * 0.28; return { pad, k: 1180 / (2 * Math.max(...half) + 2 * pad) }; }; // mm around the part, pixels per mm
+export const scale = (half) => { const pad = Math.max(...half) * 0.28; return { pad, k: 1180 / (2 * Math.max(...half) + 2 * pad) }; }; // mm around the part, pixels per mm
 /** The plan view straightened with the part's lines on it (green where there is ink, red where there is none) and rulers in mm around it. */
 export async function rectified(file, picture, result, spec, to) {
   const half = spec.base.shape === 'box' ? [spec.base.length / 2, spec.base.width / 2] : [spec.base.diameter / 2, spec.base.diameter / 2], { pad, k } = scale(half), W = Math.round((2 * half[0] + 2 * pad) * k), H = Math.round((2 * half[1] + 2 * pad) * k), X = (x) => (x + half[0] + pad) * k, Y = (y) => (half[1] + pad - y) * k;
@@ -79,11 +79,20 @@ export async function rectified(file, picture, result, spec, to) {
   const lines = result.lines.map((l) => `<path d="M${l.points.map(([x, y]) => `${X(x).toFixed(1)} ${Y(y).toFixed(1)}`).join('L')}" fill="none" stroke="${l.share >= GOOD ? '#00a000' : '#f00'}" stroke-width="${l.share >= GOOD ? 1.4 : 2.6}" stroke-opacity=".8"/>`);
   await sharp(out, { raw: { width: W, height: H, channels: 3 } }).composite([{ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" font-family="Arial" font-size="17" fill="#c0c">${lines.join('')}${marks.join('')}</svg>`) }]).jpeg({ quality: 90 }).toFile(to);
 }
+/** Keeps where the part lies in the picture, so that the next check need not search for it, and what can be measured there. */
+async function remember(file, picture, { corners: q, map }, spec, to) {
+  const { base: b } = spec, half = b.shape === 'box' ? [b.length / 2, b.width / 2] : [b.diameter / 2, b.diameter / 2], at = ([x, y]) => [x / picture.w, y / picture.h], { pad, k } = scale(half); await rectified(file, picture, { map, lines: [] }, spec, to);
+  const { data, info } = await sharp(await readFile(to)).greyscale().raw().toBuffer({ resolveWithObject: true }), cx = (half[0] + pad) * k, cy = (half[1] + pad) * k, found = trace({ data, w: info.width, h: info.height, k, cx, cy }, half);
+  const big = 1.33, W = Math.round(info.width * big), H = Math.round(info.height * big), svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${info.width} ${info.height}" font-family="Arial" font-size="17">${numbered(found.shapes, (x) => cx + x * k, (y) => cy - y * k)}</svg>`;
+  await sharp(await sharp(await readFile(to)).resize(W, H).toBuffer()).composite([{ input: Buffer.from(svg) }]).jpeg({ quality: 92 }).toFile(`${file}.marked.jpg`);
+  await writeFile(`${file}.json`, JSON.stringify({ from: at(q[3]), to: at(q[1]), off: 0.03, half, strong: found.strong, shapes: found.shapes.map(({ nodes, ...s }) => s), measured: { lines: inWords(found) } }));
+}
 /** Checks a part against the plan view. { ok, found, bad: [{ line, from, to, share }] }: found = its outer edge lies on lines of the picture, so that positions can be measured, however wrong the rest is. Writes the straightened picture to `to`; bare: with the outer edge only. */
 export async function check(spec, file, to, { bare = false } = {}) {
   const picture = await inkOf(file), near = await readFile(`${file}.json`, 'utf8').then(JSON.parse).catch(() => null), result = fit(spec, picture, near), bad = result.lines.filter((l) => l.share < GOOD && l.points.length > 2), p = ([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
+  const found = result.score > 0.3 && result.lines.every((l) => l.name !== '바깥' || l.share >= GOOD); if (found && !near && to && spec.base.shape === 'box') await remember(file, picture, result, spec, to);
   if (to) await rectified(file, picture, bare ? { ...result, lines: result.lines.filter((l) => l.name === '바깥') } : result, spec, to);
-  return { found: result.score > 0.3 && result.lines.every((l) => l.name !== '바깥' || l.share >= GOOD), ok: result.score > 0.85 && !bad.length, score: Math.round(result.score * 1000) / 1000, bad: bad.map((l) => ({ line: l.name, from: p(l.points[0]), to: p(l.points.at(-1)), share: Math.round(l.share * 100) / 100 })) };
+  return { found, ok: result.score > 0.85 && !bad.length, score: Math.round(result.score * 1000) / 1000, bad: bad.map((l) => ({ line: l.name, from: p(l.points[0]), to: p(l.points.at(-1)), share: Math.round(l.share * 100) / 100 })) };
 }
 /** Whether the four sides of a rectangle are drawn about equally dark. */
 function even({ w, h, grey }, { corners: q }) {
@@ -95,9 +104,7 @@ export async function ruled(file, { length, width }, to) {
   const spec = { base: { shape: 'box', length, width, diameter: 0, height: 10 }, holes: [], pockets: [], cavities: [], corners: { type: 'none', size: 0 } }, picture = await inkOf(file), weakest = (r) => Math.min(...r.lines.map((l) => l.share)), all = fit(spec, picture, null, 60).filter((r) => r.lines.length === 4 && weakest(r) >= 0.85 && even(picture, r)).sort((a, b) => weakest(b) - weakest(a) || b.score - a.score);
   // A rectangle of dimension lines has a gap somewhere or is drawn thinner. One line of the part may still stand in for its edge when the corners are cut: then the larger rectangle is meant.
   if (!all.length || weakest(all[0]) < 0.93) return false; const area = ({ corners: q }) => Math.abs(q.reduce((s, p, i) => s + p[0] * q[(i + 1) % 4][1] - p[1] * q[(i + 1) % 4][0], 0)) / 2, around = (r) => r.corners.every(([x, y], i) => { const [u, v] = all[0].corners[i], left = i === 0 || i === 3, low = i < 2; return (left ? x < u + 5 : x > u - 5) && (low ? y > v - 5 : y < v + 5); });
-  const result = all.filter(around).sort((a, b) => area(b) - area(a))[0], other = all.find((r) => !around(r) && weakest(r) > 0.93 && area(r) > area(result)); if (other) return false; const { corners: q } = result, at = ([x, y]) => [x / picture.w, y / picture.h];
-  await rectified(file, picture, { ...result, lines: [] }, spec, to); const half = [length / 2, width / 2], { pad, k } = scale(half), { data, info } = await sharp(await readFile(to)).greyscale().raw().toBuffer({ resolveWithObject: true }), measured = inWords(trace({ data, w: info.width, h: info.height, k, cx: (half[0] + pad) * k, cy: (half[1] + pad) * k }, half));
-  await writeFile(`${file}.json`, JSON.stringify({ from: at(q[3]), to: at(q[1]), off: 0.03, measured })); await rectified(file, picture, result, spec, to); return true; // the next check need not search for the part again
+  const result = all.filter(around).sort((a, b) => area(b) - area(a))[0], other = all.find((r) => !around(r) && weakest(r) > 0.93 && area(r) > area(result)); if (other) return false; await remember(file, picture, result, spec, to); await rectified(file, picture, result, spec, to); return true;
 }
 /** The photograph with the part's lines on it: green where there is ink, red where there is none. */
 export async function overlay(file, picture, result, to) {

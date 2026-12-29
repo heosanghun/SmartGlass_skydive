@@ -6,10 +6,11 @@ import { pipeline } from 'node:stream/promises';
 import sharp from 'sharp';
 import { rule } from './measure.js';
 import { ask, CAREFUL } from './claude.js';
+import { findOutlines } from './outline.js';
 
 // One folder per photo or video: the original, and small JPEG copies ("look-N.jpg") that the tablet makes for Claude and for the screen.
 export const MEDIA_PATH = /^\/api\/media\/([A-Za-z0-9][A-Za-z0-9_-]{0,79})\/(original\.(?:jpg|png|mp4)|look-[1-8]\.jpg)$/;
-const LIMIT = { look: 4e6, original: 4e9 }, KEEP_FREE = 5e9;
+const LIMIT = { look: 4e6, original: 4e9 }, KEEP_FREE = 1e9; // bytes that stay free on the laptop
 
 export async function receive(root, id, name, req) {
   const max = name.startsWith('look') ? LIMIT.look : LIMIT.original, dir = path.join(root, id), file = path.join(dir, name), part = `${file}.${process.hrtime.bigint()}.part`;
@@ -74,7 +75,7 @@ export async function frameViews(original, parts, dir, look = ask) {
   const grids = []; for (const [i, p] of parts.entries()) grids.push(await withGrid(p.file, path.join(dir, `grid-${i + 2}.jpg`)));
   const { views } = await look({ system: VIEW_SYSTEM, schema: VIEW_SCHEMA, images: grids, timeout: 240_000, text: `그림 ${grids.length}장입니다.` }), { data, info } = await sharp(original).rotate().toBuffer({ resolveWithObject: true }), files = [];
   for (const v of [...views].sort((a, b) => (b.view === 'plan') - (a.view === 'plan'))) {
-    const p = parts[v.picture - 1]; if (!p || parts.length + files.length + 1 >= 8) continue; const m = await sharp(p.file).metadata(), r = rectOf(v, m.width, m.height, 0.4), k = p.rect.width / m.width;
+    const p = parts[v.picture - 1]; if (!p || parts.length + files.length + 1 >= 7) continue; const m = await sharp(p.file).metadata(), r = rectOf(v, m.width, m.height, 0.4), k = p.rect.width / m.width;
     const left = Math.max(0, Math.round(p.rect.left + r.left * k)), top = Math.max(0, Math.round(p.rect.top + r.top * k)), rect = { left, top, width: Math.min(info.width - left, Math.round(r.width * k)), height: Math.min(info.height - top, Math.round(r.height * k)) }; if (rect.width < 60 || rect.height < 60) continue;
     const file = path.join(dir, `look-${parts.length + files.length + 2}.jpg`); await save(data, rect, file, 5); files.push(file); if (v.view === 'plan') await copyFile(file, path.join(dir, 'plan.jpg'));
   }
@@ -90,6 +91,7 @@ export async function addRuler(dir, name, look = ask) {
   const plan = path.join(dir, 'plan.jpg'), done = path.join(dir, 'ruled.jpg'), ends = () => look({ system: OUTER_SYSTEM, schema: OUTER_SCHEMA, images: [plan], model: CAREFUL, timeout: 120_000, text: '평면도 한 장입니다.' }), [{ width, height }, again] = await Promise.all([ends(), ends()]);
   if (!width || !height || again.width !== width || again.height !== height) return null; // a wrong overall size would bend every ruler, and the lines cannot tell
   if (!(await rule(plan, { length: width, width: height }, done))) return null;
+  await findOutlines(plan, done, `${plan}.marked.jpg`, look).catch((e) => console.error('outlines:', e.message)); // without them the reader gets the single lines
   const file = path.join(dir, name); await copyFile(done, file); return file;
 }
 /** What can be seen in a photo or video. A photo gets a second, closer look when something in it is too small to read. */
