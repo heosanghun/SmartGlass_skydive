@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { difference } from './learn/grade.js';
+import { difference, surface } from './learn/grade.js';
 import { measure as realMeasure } from './measure.js';
 import { validateSpec } from './spec.js';
 
@@ -60,9 +60,21 @@ const depths = (s) => JSON.stringify([s.material, s.base.height, s.holes.map((h)
 const good = (r) => r && (r.action !== 'design' || !validateSpec(r.spec).length) ? r : null;
 const keep = ({ action, view, reply, spec, working }) => ({ action, view, reply, spec, working });
 const plain = ({ working, readings, ...r }) => ({ ...r, ...(readings && { readings: readings.map(plain) }) }); // an earlier reading without its reasoning
+/** What a part with free outlines looks like at its rim, in words. */
+function rim(spec) {
+  const { at, half } = surface(spec), box = spec.base.shape === 'box', n = 240, levels = new Map(); for (let i = 0; i < n; i++) { const a = (i * 2 * Math.PI) / n, c = Math.cos(a), s = Math.sin(a), k = box ? Math.min(1 / Math.abs(c), 1 / Math.abs(s)) : 1, z = Math.round(-at(c * k * (half[0] - 0.4), s * k * (half[1] - 0.4)) * 100) / 100; levels.set(z, (levels.get(z) ?? 0) + 1); }
+  const [z] = [...levels].sort((a, b) => b[1] - a[1])[0], deep = [...new Set(spec.cavities.map((c) => mm(c.depth)))].join(', '); return z ? `바깥 테두리가 맨 윗면보다 ${mm(z)}mm 낮고 가운데가 솟아 있습니다` : `바깥 테두리가 맨 윗면이고 안쪽을 ${deep}mm 깊이로 팝니다`;
+}
+const YES = /^(네|넵|예|응|어|맞아|맞아요|맞습니다|맞네|그래|그래요|좋아|좋아요|오케이|확인)([,. ]*(네|맞아|맞아요|맞습니다|그대로|그렇게|만들어|만들어 ?줘|해 ?줘|진행해 ?줘))*[.!]*$/;
+/** Reads a photographed drawing like readBoth(). Which side of a free outline is high and which is low was read wrongly in the same way by both readers before, so agreement proves nothing about it: the operator is asked once. */
+export async function readTwice(interpret, photo, lessons, how = {}) {
+  const { earlier } = photo; if (earlier?.heights && YES.test((how.text ?? '').trim())) return { ...earlier.readings[0], agreed: true };
+  const r = await readBoth(interpret, photo, lessons, how); if (r?.action !== 'design' || !r.spec.cavities.length || earlier?.heights) return r;
+  return { action: 'question', view: 'none', spec: null, heights: true, reply: `도면의 외곽선을 읽었습니다. 제가 보기에는 ${rim(r.spec)}. 단면도와 같으면 "맞아"라고, 다르면 어디가 몇 mm 낮은지 말씀해 주시겠어요?`, readings: [keep(r)] };
+}
 /** Reads a photographed drawing twice, at the same time and without knowledge of each other. The answer is a part only when both agree; null when nothing could be read.
  *  The words are the plain request, or what the operator answered to a question about the drawing. */
-export async function readTwice(interpret, { note, files, earlier, patient }, lessons, { text = '이 도면대로 만들어 줘', current = null, recent = [], measure = realMeasure } = {}) {
+async function readBoth(interpret, { note, files, earlier, patient }, lessons, { text = '이 도면대로 만들어 줘', current = null, recent = [], measure = realMeasure } = {}) {
   const plan = [path.join(path.dirname(files[0] ?? ''), 'plan.jpg')].find((f) => existsSync(f));
   const measured = () => (plan && existsSync(`${plan}.json`) ? JSON.parse(readFileSync(`${plan}.json`, 'utf8')).measured : null); // known from the start, or since a first part met the outer edge
   const put = (photo) => interpret(text, current, recent, measured() ? { ...photo, note: { ...photo.note, measured: measured() } } : photo, lessons).then(good, (err) => { console.error('reading:', err.message); return null; });

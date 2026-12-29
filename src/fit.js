@@ -69,7 +69,7 @@ export function fit(spec, picture, near = null, many = 0) {
   const ok = 2, result = ([value, corners]) => { const m = mapping(corners); return { score: value, corners, map: ([x, y]) => m(x / half[0], y / half[1]), lines: lines.map((l) => ({ ...l, share: l.points.filter(([x, y]) => at(m(x / half[0], y / half[1])) <= ok).length / l.points.length })) }; };
   if (many) return done.map(result); return done.length ? result(done[0]) : { score: 0, corners: [], map: () => [0, 0], lines: [] };
 }
-export const scale = (half) => { const pad = Math.max(...half) * 0.28; return { pad, k: 1180 / (2 * Math.max(...half) + 2 * pad) }; }; // mm around the part, pixels per mm
+const scale = (half) => { const pad = Math.max(...half) * 0.28; return { pad, k: 1180 / (2 * Math.max(...half) + 2 * pad) }; }; // mm around the part, pixels per mm
 /** The plan view straightened with the part's lines on it (green where there is ink, red where there is none) and rulers in mm around it. */
 export async function rectified(file, picture, result, spec, to) {
   const half = spec.base.shape === 'box' ? [spec.base.length / 2, spec.base.width / 2] : [spec.base.diameter / 2, spec.base.diameter / 2], { pad, k } = scale(half), W = Math.round((2 * half[0] + 2 * pad) * k), H = Math.round((2 * half[1] + 2 * pad) * k), X = (x) => (x + half[0] + pad) * k, Y = (y) => (half[1] + pad - y) * k;
