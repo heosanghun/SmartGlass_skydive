@@ -20,19 +20,28 @@ export function misbuilt(spec, stl, cells = 30_000) {
   }
   return bad / all;
 }
+const run = (args, failed) => new Promise((resolve, reject) => {
+  execFile(PYTHON, [SCRIPT, ...args], { timeout: 120_000, windowsHide: true }, (err, _out, stderr) => {
+    if (!err) return resolve();
+    const line = stderr.split('\n').find((l) => l.startsWith('BUILD_ERROR'));
+    reject(new Error(err.killed ? `${failed}: 2분 안에 끝나지 않았습니다` : `${failed}: ${line?.slice(12).trim() ?? err.message.slice(0, 200)}`));
+  });
+});
+/** Opens a finished 3D part from a STEP file: the shape is taken as it is, nothing is read from a drawing or guessed. */
+export async function openStep(file, dir, name, material = 'AL6061') {
+  if (!existsSync(PYTHON)) throw new Error(`FreeCAD를 찾을 수 없습니다: ${PYTHON}`);
+  await mkdir(dir, { recursive: true });
+  await run(['--step', file, dir, name, material], 'STP 파일을 열지 못했습니다');
+  const read = async (n) => JSON.parse(await readFile(path.join(dir, n), 'utf8'));
+  return { spec: await read('spec.json'), report: await read('report.json') };
+}
 /** Build STEP, STL, drawing and report for a spec that already passed validateSpec. */
 export async function buildPart(spec, dir) {
   if (!existsSync(PYTHON)) throw new Error(`FreeCAD를 찾을 수 없습니다: ${PYTHON}`);
   await mkdir(dir, { recursive: true });
   const specPath = path.join(dir, 'spec.json');
   await writeFile(specPath, JSON.stringify(spec, null, 2));
-  await new Promise((resolve, reject) => {
-    execFile(PYTHON, [SCRIPT, specPath, dir], { timeout: 120_000, windowsHide: true }, (err, _out, stderr) => {
-      if (!err) return resolve();
-      const line = stderr.split('\n').find((l) => l.startsWith('BUILD_ERROR'));
-      reject(new Error(err.killed ? '부품 생성이 2분 안에 끝나지 않았습니다' : `부품을 만들지 못했습니다: ${line?.slice(12).trim() ?? err.message.slice(0, 200)}`));
-    });
-  });
+  await run([specPath, dir], '부품을 만들지 못했습니다');
   const report = JSON.parse(await readFile(path.join(dir, 'report.json'), 'utf8'));
   const stl = await readFile(path.join(dir, 'part.stl'));
   if (spec.solids ? meshDiffers(spec, stl) > 0.004 : misbuilt(spec, stl) > 0.002) throw new Error('만들어진 입체가 치수와 맞지 않아 쓰지 않았습니다. 곡선이나 바닥 모양을 조금 바꿔 다시 말해 주세요.');

@@ -105,8 +105,14 @@ const el = (tag, ...inside) => { const e = document.createElement(tag); e.append
 function facts(r) {
   const { spec: s, report } = r, box = s.base.shape === 'box'; factsOf = r.rev;
   $('outer').replaceChildren(...(box ? [['가로', report.size[0]], ['세로', report.size[1]], [s.solids ? '높이' : '두께', report.size[2]]] : [['지름', s.base.diameter], ['높이', s.base.height]]).map(([k, v]) => el('div', el('dt', k), el('dd', n(v)))));
+  $('outer').classList.toggle('long', [...$('outer').querySelectorAll('dd')].reduce((t, d) => t + d.textContent.length, 0) > 12); // 304.8, 97.79 and 247.65 side by side
   const row = (tag, a, b) => el(tag, el('span', a), el('b', b));
-  $('facts').replaceChildren(row('div', '소재', s.material), ...features(s).map((f, i) => { const b = row('button', f.title, f.text); b.setAttribute('aria-pressed', 'false'); b.onclick = () => point(i); return b; }), row('div', '무게', report.mass_g >= 1000 ? `${(report.mass_g / 1000).toFixed(2)}kg` : `${report.mass_g}g`));
+  $('facts').replaceChildren(row('div', '소재', s.step ? `${s.material} (가정)` : s.material), ...(s.step ? [...bores(report.bores ?? []).map(([a, b]) => row('div', a, b)), row('div', '면', `${report.faces}개`)] : []), ...features(s).map((f, i) => { const b = row('button', f.title, f.text); b.setAttribute('aria-pressed', 'false'); b.onclick = () => point(i); return b; }), row('div', '무게', report.mass_g >= 1000 ? `${(report.mass_g / 1000).toFixed(2)}kg` : `${report.mass_g}g`));
+}
+/** The largest bores one by one, the others together: the buttons below must stay in sight. */
+function bores(all) {
+  const few = all.length > 5 ? all.slice(0, 4) : all, rest = all.slice(few.length);
+  return [...few.map((b) => [`둥근 구멍 Ø${n(b.diameter)}`, `${b.count}개`]), ...(rest.length ? [[`구멍 Ø${n(rest[0].diameter)}~${n(rest.at(-1).diameter)}`, `${rest.reduce((s, b) => s + b.count, 0)}개`]] : [])];
 }
 /** Shows one feature in the list and on the part at once. */
 function point(i) {
@@ -152,6 +158,12 @@ live(render, () => { tell('error', '노트북과 연결이 끊겼습니다. 다�
 
 const mode = (two) => { $('drawing').hidden = !two; renderer.domElement.style.visibility = $('lines').style.visibility = $('labels').style.visibility = two ? 'hidden' : ''; $('show2d').setAttribute('aria-pressed', two); $('show3d').setAttribute('aria-pressed', !two); };
 $('show2d').onclick = () => mode(true); $('show3d').onclick = () => mode(false); if (location.hash === '#drawing') mode(true);
+// A finished 3D file is sent as it is and shown a few seconds later.
+$('openstep').onclick = () => $('stepfile').click();
+$('stepfile').onchange = async () => {
+  const file = $('stepfile').files[0]; $('stepfile').value = ''; if (!file) return;
+  try { const res = await fetch(`/api/step?name=${encodeURIComponent(file.name)}`, { method: 'PUT', body: file }), out = await res.json(); if (!res.ok) throw new Error(out.error); } catch (e) { $('note').textContent = e.message; $('note').className = 'note error'; }
+};
 $('sizes').onclick = () => { callouts.shown = !callouts.shown; $('sizes').setAttribute('aria-pressed', callouts.shown); draw(); }; document.querySelectorAll('[data-example]').forEach((b) => { b.onclick = () => post('/api/example', { which: b.dataset.example }); });
 $('reset').onclick = () => { spin(false); fit(); };
 $('spin').onclick = () => { mode(false); spin(!controls.autoRotate); };

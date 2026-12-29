@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
 import { createServer } from 'node:http';
 import { readdir, readFile, rm, writeFile, mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readProgram } from '../public/gcode.js';
-import { buildPart as realBuild } from './cad.js';
+import { buildPart as realBuild, openStep as realOpen } from './cad.js';
 import { makeProgram } from './cam.js';
 import { interpret as realInterpret } from './interpret.js';
 import { createLearner } from './learn/loop.js';
@@ -21,12 +24,14 @@ const CSP = "default-src 'self'; script-src 'self' 'sha256-IMPORTMAP'; style-src
 const PAGES = { '/': 'tablet.html', '/machine': 'machine.html', '/voice': 'voice.html', '/app': 'app.html', '/learn': 'learn.html', '/notes': 'notes.html' };
 const EXAMPLES = { 'milling-7': '밀링기능사 시험 7번 도면을 열었습니다. 도면에 없는 소재는 S45C로 정했습니다.', 'housing-296': '기어박스 하우징 296번 도면을 열었습니다. 도면에 없는 소재는 AL6061로 정했습니다. 나사는 드릴 구멍으로, 주물의 작은 R3 모서리는 각진 채로 그렸습니다.' };
 const HOUSING = /^(?:자|음|어|네|그럼|이제|다시)*(?:기어박스|하우징|주물|감속기)(?:하우징)?(?:296번?)?(?:예제|샘플)?(?:도면|부품)?(?:을|를|좀)*(?:보여|열어|불러와?|띄워)(?:줘요?|주세요|봐|줄래)?$/;
+const STEP_EXAMPLE = { id: 'nist-ctc-02', name: 'NIST CTC-02 주물 하우징' }, STEP_MAX = 100e6;
+const STEP_WORDS = /^(?:자|음|어|네|그럼|이제|다시)*(?:STP|STEP|스텝|에스티피|원본3D)(?:파일)?(?:예제|샘플)(?:파일|도면|부품)?(?:을|를|좀)*(?:보여|열어|불러와?|띄워)(?:줘요?|주세요|봐|줄래)?$/i;
 const ABOUT_PHOTO = /사진|영상|동영상|찍은|찍었|촬영|이\s?도면|보이는|이거|이것|이대로/, PHOTO_MS = 60 * 60_000;
 /** "이 도면 만들어 줘" and nothing else: then a drawing that was read ahead is the whole answer. "이거 만들어 줘" may mean the part on the screen, so it does not count. */
 const MAKE = /^(?=.*(?:[이그]도면|사진|찍은))(?:자|음|어|네|좋아|그럼|이제|클로드야?)*(?:방금|지금)?(?:내가|제가)?(?:찍은|보낸)?[이그]?(?:도면|사진|거|것)(?:속|에있는|에나온)?(?:도면|부품)?(?:그?대로|[이과]랑?똑같이|으로|로|을|를)?(?:똑같이|그대로)?(?:3d|쓰리디|입체)?(?:모델)?(?:으로|로|을|를)?좀?(?:만들어|그려|모델링해)(?:줘요?|주세요|주십시오|봐|보자)?$/i;
 export const onlyMake = (text) => MAKE.test(text.replace(/[\s.,!?~"']/g, ''));
 
-export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, examine = realExamine, remote = null, learning = false } = {}) {
+export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, openStep = realOpen, examine = realExamine, remote = null, learning = false } = {}) {
   await mkdir(dataDir, { recursive: true });
   const statePath = path.join(dataDir, 'state.json');
   let state = { revisions: [], current: 0, approved: null, log: [] };
@@ -50,6 +55,26 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   const say = (who, text, kind = 'info') => { state.log.push({ at: new Date().toISOString(), who, text, kind }); state.log = state.log.slice(-200); };
   const finish = async () => { busy = null; await save(); publish(); };
 
+  const opened = (rev, instruction, spec, report) => { state.revisions.push({ rev, at: new Date().toISOString(), instruction, spec, report }); state.current = rev; state.approved = null; return rev; };
+  /** Shows a STEP file as it is. */
+  async function stepFile(file, name) {
+    busy = '원본 3D 파일을 여는 중'; publish();
+    try {
+      const rev = (state.revisions.at(-1)?.rev ?? 0) + 1, { spec, report } = await openStep(file, revDir(rev), name); opened(rev, 'STP 파일', spec, report);
+      const reply = `${name} 원본 3D를 그대로 열었습니다. 크기는 ${report.size.map((v) => +v.toFixed(1)).join(' × ')}mm입니다. 소재는 파일에 없어 AL6061로 가정했습니다.`; say('system', reply, 'design'); return { ok: true, action: 'design', reply, rev };
+    } catch (e) { say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message }; } finally { await finish(); }
+  }
+  async function receiveStep(req, name) {
+    if (busy) return [409, { error: '앞선 지시를 처리하는 중입니다' }];
+    name = name.replace(/\.(stp|step)$/i, '').replace(/[^\p{L}\p{N} ._()-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'STP 파일'; busy = 'STP 파일을 받는 중'; publish();
+    const file = path.join(dataDir, `incoming-${process.hrtime.bigint()}.step`); let size = 0, head = '';
+    try {
+      await pipeline(req, new Transform({ transform(c, _e, done) { size += c.length; if (head.length < 200) head += c.toString('latin1').slice(0, 200); done(size > STEP_MAX ? new Error('파일이 너무 큽니다. 100MB까지 열 수 있습니다') : null, c); } }), createWriteStream(file));
+      if (!/^\s*(?:\xEF\xBB\xBF)?ISO-10303-21/.test(head)) throw new Error('STP 파일이 아닙니다'); // the first words of every STEP file
+    } catch (e) { await rm(file, { force: true }); await finish(); return [400, { error: /[가-힣]/.test(e.message) ? e.message : '파일을 다 받지 못했습니다' }]; }
+    try { const r = await stepFile(file, name); return r.ok ? [200, r] : [422, { error: r.reply }]; } finally { await rm(file, { force: true }); }
+  }
+
   async function build(spec, instruction, asked = null) { // asked: what the model saw, kept so that an approval can become an exercise
     busy = '3D 모델을 만드는 중'; publish();
     const rev = (state.revisions.at(-1)?.rev ?? 0) + 1, report = await buildPart(spec, revDir(rev));
@@ -58,8 +83,10 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     return rev;
   }
   const SOLID = '이 부품은 속이 비었거나 옆면에도 가공할 곳이 있어, 블록 하나를 위아래에서 깎는 가상 가공으로는 만들 수 없습니다. 3D와 도면은 볼 수 있습니다.';
-  const program = (r, side = 1) => { if (r.spec.solids) throw new Error(SOLID); return makeProgram(r.spec, { number: r.rev, side }); };
+  const AS_IS = '원본 3D 파일을 그대로 연 부품이라 가상 가공과 G코드는 아직 만들 수 없습니다. 3D와 도면은 볼 수 있습니다.', whyNot = (r) => (r.spec.step ? AS_IS : SOLID);
+  const program = (r, side = 1) => { if (r.spec.solids) throw new Error(whyNot(r)); return makeProgram(r.spec, { number: r.rev, side }); };
   async function example(which = 'milling-7') {
+    if (which === STEP_EXAMPLE.id) { const shown = state.revisions.find((r) => r.rev === state.current); if (!(shown?.spec.step && shown.spec.name === STEP_EXAMPLE.name)) return await stepFile(path.join(ROOT, `examples/${which}.stp`), STEP_EXAMPLE.name); const reply = '이 3D 파일이 이미 열려 있습니다.'; say('system', reply, 'view'); await finish(); return { ok: true, action: 'view', reply, rev: shown.rev }; }
     try {
       const spec = JSON.parse(await readFile(path.join(ROOT, `examples/${EXAMPLES[which] ? which : 'milling-7'}.json`), 'utf8')), shown = state.revisions.find((r) => r.rev === state.current);
       if (shown && isDeepStrictEqual(shown.spec, spec)) { const reply = '예제 도면이 이미 열려 있습니다.'; say('system', reply, 'view'); return { ok: true, action: 'view', reply, rev: shown.rev }; } // keeps the approval
@@ -87,7 +114,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   /** Moves the picture on every screen. The part and its approval stay as they are. */
   function show(command, reply) {
     const shown = state.revisions.find((r) => r.rev === state.current);
-    if (shown?.spec.solids && ['simulate', 'gcode', 'turn_over'].includes(command)) { say('claude', SOLID, 'question'); return { ok: true, action: 'question', reply: SOLID }; }
+    if (shown?.spec.solids && ['simulate', 'gcode', 'turn_over'].includes(command)) { const reply = whyNot(shown); say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
     if (!shown) { reply = '아직 볼 도면이 없습니다. 만들 부품을 먼저 말해 주세요.'; say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
     look = { seq: look.seq + 1, command };
     if (['simulate', 'gcode', 'turn_over'].includes(command)) { const p = program(shown, command === 'turn_over' ? 2 : 1), r = readProgram(p.gcode); reply = `${command === 'turn_over' ? '부품을 뒤집어 바닥을 깎습니다.' : '가상 가공을 시작합니다.'} G코드 ${r.lines.length - 1}줄, 공구 ${p.tools.length}개, 기계 시간으로 약 ${Math.max(1, Math.round(r.seconds / 60))}분입니다.`; }
@@ -118,12 +145,13 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   async function command(text) {
     const kept = noted(text); if (kept) { await finish(); return kept; }
     if (HOUSING.test(text.replace(/[\s.,!?~"']/g, ''))) { say('operator', text); return await example('housing-296'); }
+    if (STEP_WORDS.test(text.replace(/[\s.,!?~"']/g, ''))) { say('operator', text); return await example(STEP_EXAMPLE.id); }
     const plain = quick(text); if (plain) { say('operator', text); try { return show(plain.view, plain.reply); } catch (e) { say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message }; } finally { await finish(); } }
     if (looking.size && (onlyMake(text) || /사진|영상|찍은|찍었|촬영/.test(text))) { busy = '방금 찍은 사진을 먼저 보는 중'; publish(); await queue; } // otherwise the photo before it would be used
-    const recent = state.log.slice(-4).map(({ who, text }) => ({ who, text })); // so a short answer to a question makes sense
+    const recent = state.log.slice(-4).map(({ who, text }) => ({ who, text })), asIs = state.revisions.find((r) => r.rev === state.current)?.spec.step; if (asIs) recent.unshift({ who: 'system', text: '화면의 부품은 원본 3D 파일이라 치수를 고칠 수 없다. 고치라는 지시에는 action question으로 그 사실을 알린다. 새 부품은 만들 수 있다.' }); // so a short answer to a question makes sense
     busy = '클로드가 지시를 해석하는 중'; say('operator', text); publish();
     try {
-      const shown = state.revisions.find((r) => r.rev === state.current), current = shown?.spec ?? null;
+      const shown = state.revisions.find((r) => r.rev === state.current), current = asIs ? null : shown?.spec ?? null;
       const last = state.media.findLast((m) => m.note), fresh = last && Date.now() - Date.parse(last.at) < PHOTO_MS;
       const photo = fresh ? { note: last.speech ? { ...last.note, speech: last.speech } : last.note, files: photoAsked || ABOUT_PHOTO.test(text) ? await lookFiles(mediaDir, last.id) : [] } : null;
       const only = Boolean(photo?.files.length) && onlyMake(text); if (only && reading.has(last.id)) { busy = photo.note?.body ? '속이 빈 부품이라 오래 걸립니다. 도면을 읽는 중' : '도면의 치수를 읽는 중'; publish(); await reading.get(last.id); }
@@ -210,6 +238,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     const { pathname } = new URL(req.url, 'http://localhost');
     try {
       const upload = MEDIA_PATH.exec(pathname);
+      if (req.method === 'PUT' && pathname === '/api/step') return json(res, ...(await receiveStep(req, new URL(req.url, 'http://localhost').searchParams.get('name') ?? '')));
       if (req.method === 'PUT') return upload ? json(res, ...(await receive(mediaDir, upload[1], upload[2], req))) : json(res, 404, { error: 'not found' });
       if (req.method === 'POST') {
         if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'json only' });
@@ -251,7 +280,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       const wanted = /^\/(?:api\/program\/(\d{1,6})|parts\/(\d{1,6})\/program)(-2)?(\.nc)?$/.exec(pathname);
       if (wanted && !wanted[1] === !!wanted[4]) {
         const r = state.revisions.find((v) => v.rev === Number(wanted[1] ?? wanted[2])); if (!r) return json(res, 404, { error: '없는 도면입니다' });
-        if (r.spec.solids) return json(res, 409, { error: SOLID }); const p = program(r, wanted[3] ? 2 : 1); if (wanted[1]) return json(res, 200, p);
+        if (r.spec.solids) return json(res, 409, { error: whyNot(r) }); const p = program(r, wanted[3] ? 2 : 1); if (wanted[1]) return json(res, 200, p);
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(p.gcode.replace(/\n/g, '\r\n'));
       }
       const part = /^\/parts\/(\d{1,6})\/(part\.stl|part\.step|drawing\.svg)$/.exec(pathname);

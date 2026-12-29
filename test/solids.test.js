@@ -10,6 +10,7 @@ import { buildPart } from '../src/cad.js';
 import { interpret } from '../src/interpret.js';
 import { readTwice } from '../src/read.js';
 import { centred, insideOf, meshDiffers, overlap } from '../src/solids.js';
+import { areas, judge, paint, prepare, sectionsOf } from '../src/compare.js';
 import { findLines } from '../src/lines.js';
 import { against, align, placed, scaleOf, zeros } from '../src/views.js';
 import { validateSpec } from '../src/spec.js';
@@ -66,4 +67,16 @@ test('a view whose zero nobody knew is laid on the other views, and a wrong zero
 test('lines of the drawing that no face explains give a misread part away', () => {
   const measured = [{ view: 'left', across: '-y', up: '+z', lines: ['#1 y=52.5 for z 30..149', '#2 y=-52.5 for z 30..149', '#3 z=177.8 for y 54..97', '#4 z=90 for x 0..5'] }, { view: 'B-B', across: '+x', up: '+z', lines: ['#1 x=0 for z 1..46', '#2 x=296 for z 58..147', '#3 z=15.8 for x 89..276', '#4 x=87 for z 58..121', '#5 y=0 for x 0..200'] }];
   const good = against(housing, measured); assert.equal(good.share, 1); assert.deepEqual(good.missing, []); const wrong = structuredClone(housing); for (const q of wrong.solids) { if (q.from === 16) q.from = 50; if (q.to === 16) q.to = 50; } const bad = against(wrong, measured); assert.ok(bad.share < 0.8); assert.match(bad.missing[0], /B-B #3: z=15.8/);
+});
+test('the section of a drawing shows where a misread part is too full or too empty', async () => {
+  const box = (op, from, to, more) => solid(op, 'box', 'z', from, to, more), right = part(100, 60, 50, [box('add', 0, 50, { length: 100, width: 60 }), box('cut', 10, 50, { length: 70, width: 40 })]), shallow = part(100, 60, 50, [box('add', 0, 50, { length: 100, width: 60 }), box('cut', 30, 50, { length: 70, width: 40 })]);
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'sky-')), file = path.join(dir, 'a.png'), k = 6, svg = `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><defs><pattern id="h" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V14" stroke="#000" stroke-width="2"/></pattern></defs><rect width="900" height="600" fill="#fff"/><path d="M150 150H240V390H660V150H750V450H150Z" fill="url(#h)" stroke="#000" stroke-width="4"/></svg>`; await sharp(Buffer.from(svg)).png().toFile(file);
+  const views = await prepare([{ view: 'A-A', kind: 'section', across: '+x', up: '+z', file, k, zero: [75, 25] }]), good = sectionsOf(right, views, 0), bad = sectionsOf(shallow, views, 0);
+  assert.ok(good.share > 0.9, `right part ${good.share}`); assert.ok(bad.share < good.share - 0.2, `wrong part ${bad.share}`); assert.equal(areas(good).length, 0); assert.match(areas(bad)[0], /A-A \(y=0\): your part has material, the drawing is empty within x -3\d\.\.3\d, z 1\d\.\.(2\d|30)/);
+  const lines = { d: 0, share: 1, missing: [] }; assert.equal(judge(right, views, lines).good, true); assert.equal(judge(shallow, views, lines).good, false); assert.equal(judge(right, views, null), null);
+  const [painted] = await paint(shallow, views, 0, bad.sections, path.join(dir, 'over')), { data, info } = await sharp(painted).raw().toBuffer({ resolveWithObject: true }); let blue = 0; for (let i = 0; i < data.length; i += info.channels) if (data[i + 2] > 200 && data[i] < 160 && data[i + 1] < 180) blue++; assert.ok(blue / (info.width * info.height) > 0.05); // the filled pocket is painted
+});
+test('two long sizes in two views that agree exactly give the scale, a single one or a contradiction does not', () => {
+  const line = (x) => ({ ends: [[x, 0], [x, 50]] }), view = (value, length) => ({ lines: [line(0), line(length)], said: { sizes: [{ value, direction: 'across', from_line: 1, to_line: 2 }] } });
+  assert.ok(Math.abs(scaleOf([view(400, 64.76), view(860, 139.23), view(680, 85.8)]) - 0.1619) < 1e-4); assert.equal(scaleOf([view(400, 64.76), view(680, 85.8)]), null); assert.equal(scaleOf([view(400, 64.76), view(860, 139.23), view(680, 85.8), view(300, 37.86)]), null);
 });

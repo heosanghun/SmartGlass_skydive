@@ -1,4 +1,4 @@
-"""Build a part from a validated spec with FreeCAD. Usage: python build_part.py spec.json out_dir
+"""Build a part from a validated spec with FreeCAD. Usage: python build_part.py spec.json out_dir, or --step file out_dir name material
 Part is centred on X/Y with its bottom at Z=0; holes and pockets are cut from the top. Units: mm."""
 import json, math, os, struct, sys
 import FreeCAD as App
@@ -223,7 +223,7 @@ VIEWS = {
 
 def view_paths(shape, matrix, fine=48):
     s = shape.copy()
-    s.Placement = App.Placement(V(0, 0, 0), App.Rotation(matrix))
+    s.Placement = App.Placement(V(0, 0, 0), App.Rotation(matrix)).multiply(s.Placement)  # a part may bring a place of its own
     groups = TechDraw.projectEx(s, V(0, 0, 1))
     out = {"visible": [], "hidden": []}
     for kind, picks in (("visible", (0, 3)), ("hidden", (5, 8))):
@@ -232,7 +232,7 @@ def view_paths(shape, matrix, fine=48):
                 continue
             for e in groups[g].Edges:
                 line = isinstance(e.Curve, (Part.Line, Part.LineSegment))
-                pts = [v.Point for v in (e.Vertexes[0], e.Vertexes[-1])] if line else e.discretize(fine)
+                pts = [v.Point for v in (e.Vertexes[0], e.Vertexes[-1])] if line else e.discretize(fine) if isinstance(fine, int) else e.discretize(Deflection=fine)
                 out[kind].append("M" + "L".join(f"{p.x:.3f} {-p.y:.3f}" for p in pts))
     return out
 
@@ -281,7 +281,7 @@ def drawing(shape, below=False):
 def hatched(shape, matrix, at):
     """The faces where a plane z = at (in the turned part) goes through material, as one filled path."""
     s = shape.copy()
-    s.Placement = App.Placement(V(0, 0, 0), App.Rotation(matrix))
+    s.Placement = App.Placement(V(0, 0, 0), App.Rotation(matrix)).multiply(s.Placement)  # a part may bring a place of its own
     d = ""
     for w in s.slice(V(0, 0, 1), at):
         pts = [p for e in w.OrderedEdges for p in (e.discretize(2 if isinstance(e.Curve, (Part.Line, Part.LineSegment)) else 40) if e.Orientation == "Forward" else e.discretize(2 if isinstance(e.Curve, (Part.Line, Part.LineSegment)) else 40)[::-1])]
@@ -289,7 +289,7 @@ def hatched(shape, matrix, at):
     return d
 
 
-def sheet(shape, sections, base):
+def sheet(shape, sections, base, fine=96):
     """Six places on one sheet: from above, from the left, the front, the right, and up to three sections. For parts with more than a top and a bottom."""
     L, W, H = base["length"], base["width"], base["height"]
     gap, f = 0.2 * max(L, W, H), 0.036 * max(L, W, H)
@@ -321,7 +321,7 @@ def sheet(shape, sections, base):
             keep = Part.makeBox(big, big, big, V(-big / 2, at - near, -big / 2) if c["axis"] == "y" else V(at - near, -big / 2, -big / 2))
             s = shape.common(keep)
             extra = f'<path fill="url(#cut)" fill-rule="evenodd" d="{hatched(shape, VIEWS[key], -at if c["toward"] == "+" else at)}"/>'
-        p = view_paths(s, VIEWS[key], 96)
+        p = view_paths(s, VIEWS[key], fine)
         hidden = "" if c else f'<path class="h" d="{"".join(p["hidden"])}"/>'
         svg.append(f'<g transform="translate({x:.3f} {y:.3f})">{extra}{hidden}<path class="v" d="{"".join(p["visible"])}"/></g>')
         svg.append(f'<text x="{x:.3f}" y="{(y + W / 2 if key == "top" else y) + f * 1.6:.3f}">{name}</text>')
@@ -334,13 +334,67 @@ def sheet(shape, sections, base):
     return "".join(svg)
 
 
-def small_stl(shape, file):
+def small_stl(shape, file, fine=0.06):
     """A binary STL: parts with many faces would make a very large text file."""
-    points, faces = shape.tessellate(0.06)
+    points, faces = shape.tessellate(fine)
     with open(file, "wb") as fh:
         fh.write(b"part".ljust(80, b" ") + struct.pack("<I", len(faces)))
         for f in faces:
             fh.write(struct.pack("<12fH", 0, 0, 0, *[c for i in f for c in points[i]], 0))
+
+
+def through(shape, axis):
+    """The best place to cut across an axis: where the most bore wall is laid open lengthwise."""
+    at, bb = {}, shape.BoundBox
+    lo, hi = (bb.XMin, bb.XMax) if axis == "x" else (bb.YMin, bb.YMax)
+    for q in shape.Faces:
+        if isinstance(q.Surface, (Part.Cylinder, Part.Cone)):
+            a, c = q.Surface.Axis, q.Surface.Center if isinstance(q.Surface, Part.Cylinder) else q.Surface.Apex
+            if abs(a.x if axis == "x" else a.y) < 1e-3:
+                p = round(c.x if axis == "x" else c.y, 2)
+                at[p] = at.get(p, 0) + q.Area
+    best = max((p for p in at if lo + 0.1 * (hi - lo) < p < hi - 0.1 * (hi - lo)), key=lambda p: at[p], default=(lo + hi) / 2)
+    return round(best + 0.007, 3)  # not exactly along an edge
+
+
+def open_step(file, out, name, material):
+    """Takes a finished 3D part from a STEP file as it is: nothing is read or guessed."""
+    whole = Part.Shape()
+    try:
+        whole.read(file)
+    except Exception:
+        raise ValueError("파일이 망가졌거나 STEP 형식이 아닙니다") from None
+    if not whole.Solids:
+        raise ValueError("STEP 파일에 속이 찬 입체가 없습니다")
+    shape = whole.Solids[0] if len(whole.Solids) == 1 else Part.makeCompound(whole.Solids)
+    bb = shape.optimalBoundingBox(True, False)
+    shape = shape.translated(V(-(bb.XMin + bb.XMax) / 2, -(bb.YMin + bb.YMax) / 2, -bb.ZMin))
+    size = [round(v, 3) for v in (bb.XLength, bb.YLength, bb.ZLength)]
+    base = {"shape": "box", "length": size[0], "width": size[1], "diameter": 0, "height": size[2]}
+    sections = [{"name": "A-A", "axis": "y", "at": through(shape, "y"), "toward": "+"}, {"name": "B-B", "axis": "x", "at": through(shape, "x"), "toward": "+"}]
+    shape.exportStep(os.path.join(out, "part.step"))
+    small_stl(shape, os.path.join(out, "part.stl"), max(0.03, max(size) / 2500))
+    with open(os.path.join(out, "drawing.svg"), "w", encoding="utf-8") as fh:
+        fh.write(sheet(shape, sections, base, max(size) / 5000))
+    walls = {}
+    for q in shape.Faces:  # round walls that look inwards; together they must go all the way round, a rounded corner does not
+        if isinstance(q.Surface, Part.Cylinder) and q.Orientation == "Reversed":
+            c, a, r = q.Surface.Center, q.Surface.Axis, q.ParameterRange
+            a = a if (round(a.x, 3), round(a.y, 3), round(a.z, 3)) > (0, 0, 0) else -a
+            foot = c - a * c.dot(a)
+            key = (round(2 * q.Surface.Radius, 2), *(round(n, 2) + 0.0 for n in a), *(round(n, 1) + 0.0 for n in foot))
+            walls[key] = walls.get(key, 0) + r[1] - r[0]
+    bores = {}
+    for key, turn in walls.items():
+        if turn > 5.5:
+            bores[key[0]] = bores.get(key[0], 0) + 1
+    spec = {"name": name, "material": material, "base": base, "holes": [], "pockets": [], "cavities": [], "bottom": {"holes": [], "pockets": [], "cavities": []},
+            "corners": {"type": "none", "size": 0}, "solids": [], "sections": sections, "step": True}
+    report = {"size": size, "volume_cm3": round(shape.Volume / 1000, 3), "mass_g": round(shape.Volume / 1000 * DENSITY[material], 1), "faces": len(shape.Faces),
+              "bores": [{"diameter": d, "count": n} for d, n in sorted(bores.items(), reverse=True)]}
+    for file, data in (("spec.json", spec), ("report.json", report)):
+        with open(os.path.join(out, file), "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
 
 
 def main(spec_path, out):
@@ -365,7 +419,7 @@ def main(spec_path, out):
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1], sys.argv[2])
+        open_step(*sys.argv[2:6]) if sys.argv[1] == "--step" else main(sys.argv[1], sys.argv[2])
     except Exception as e:  # one readable line for the operator
         sys.stderr.buffer.write(f"BUILD_ERROR {e}\n".encode("utf-8"))
         sys.exit(1)

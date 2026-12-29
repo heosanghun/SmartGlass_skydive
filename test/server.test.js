@@ -10,7 +10,8 @@ import { plate } from './fixtures.js';
 async function start(t, interpret, dataDir, remote) {
   dataDir ??= await mkdtemp(path.join(os.tmpdir(), 'sky-'));
   const buildPart = async (_s, dir) => { await mkdir(dir, { recursive: true }); await writeFile(path.join(dir, 'part.step'), 'STEP'); return { size: [1, 1, 1], volume_cm3: 1, mass_g: 1, faces: 6 }; };
-  const server = await createApp({ dataDir, interpret, buildPart, remote });
+  const openStep = async (_f, dir, name) => ({ spec: { name, material: 'AL6061', base: { shape: 'box', length: 1, width: 1, height: 1 }, solids: [], sections: [], step: true }, report: await buildPart(null, dir) });
+  const server = await createApp({ dataDir, interpret, buildPart, openStep, remote });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://localhost:${server.address().port}`;
@@ -95,4 +96,14 @@ test('a spoken simulation request opens the machining view, and the sample drawi
   assert.match(r.reply, /가상 가공.*G코드 \d+줄/); assert.equal((await a.state()).look.command, 'simulate'); assert.equal((await a.state()).approved, null);
   assert.match(await (await fetch(`${a.base}/parts/1/program.nc`)).text(), /SIMULATION ONLY[\s\S]*M30/);
   assert.equal((await fetch(`${a.base}/api/program/9`)).status, 404);
+});
+test('a STEP file is shown as it is, and anything else is turned away', async (t) => {
+  const asked = [], a = await start(t, async (_x, current, recent) => { asked.push({ current, recent }); return { action: 'question', reply: '원본이라 고칠 수 없습니다', spec: null }; });
+  const put = (name, text) => fetch(`${a.base}/api/step?name=${encodeURIComponent(name)}`, { method: 'PUT', body: text });
+  assert.equal((await put('x.stp', 'not a part')).status, 400); assert.equal((await a.state()).busy, null); assert.equal((await a.state()).revisions.length, 0);
+  const r = await (await put('../밸브 <몸체>.STP', 'ISO-10303-21;\nHEADER;')).json(); assert.equal(r.rev, 1); assert.match(r.reply, /그대로 열었습니다.*가정/);
+  const s = await a.state(); assert.equal(s.revisions[0].spec.name, '.. 밸브 몸체'); assert.equal(s.approved, null);
+  assert.equal((await fetch(`${a.base}/parts/1/program.nc`)).status, 409);
+  await a.post('/api/command', { text: '구멍을 키워 줘' }); assert.equal(asked[0].current, null); assert.match(asked[0].recent[0].text, /고칠 수 없다/); assert.equal((await a.state()).current, 1);
+  assert.equal((await (await a.post('/api/command', { text: 'STP 예제 보여줘' })).json()).rev, 2); assert.equal((await (await a.post('/api/example', { which: 'nist-ctc-02' })).json()).rev, 2); assert.equal((await a.state()).revisions.length, 2);
 });

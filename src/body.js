@@ -7,6 +7,7 @@ import { ask, CAREFUL } from './claude.js';
 import { picture } from './sheet.js';
 import { centred, extent, sectionsSchema, solidsSchema } from './solids.js';
 import { against, measureViews } from './views.js';
+import { areas, judge, paint, prepare } from './compare.js';
 import { MATERIALS, replySchema, validateSpec } from './spec.js';
 
 const mm = { type: 'number', minimum: 0.5, maximum: 1000 }, obj = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
@@ -41,6 +42,13 @@ Then write the solids. A diameter in a side view says how big a boss or bore is;
 const CHECK = `
 You gave this part before ("earlier"). The LAST picture shows what your solids really look like, with the coordinates counted from the middle of the part ("earlier" is written that way too, and a corrected spec may keep it): plan, left, front and right view and the sections, drawn by the solid modeller, hidden lines dashed, hatching where material is cut. Compare it with the drawing view by view: every outline of the drawing must be there at the same place, the hatched areas must have the same shape, and nothing may be there that the drawing does not show. Write in "working" what differs. Threads as plain holes and missing small roundings are not differences. "unexplained", when it is given, was calculated: lines of the drawing at which your part has no face at all, longest first, counted from the middle of the part. It is the surest sign that a shape was misunderstood, for example a round column where straight walls are drawn, a hollow with the wrong floor, or feet at the top. Ask of every long line which solid makes it, look it up in the numbered pictures, and rebuild the shape where several lines of one place are unexplained; a few short ones (hatching, dimension lines, threads, roundings) may stay. When nothing differs set "same" to true and spec to null. Otherwise set it to false and give the complete corrected spec.`;
 
+const OVER = `
+The pictures between the whole sheet and the last one are the views of the drawing with your part painted over them by calculation, with rulers in the coordinates of your part (from its middle, Z from the underside). They are the best evidence there is.
+- Sections: green = material in the drawing and in your part. RED = the drawing is hatched there but your part is empty: material is missing. BLUE = your part has material where the drawing is empty: something has to be cut away or was never there. Only two kinds of colour may stay: blue on a rib that is cut lengthwise (ribs are drawn without hatching), and small red spots on lettering, threads and centre lines.
+- Outside views: the edges of your part in blue on the black lines of the drawing. A thick black outline without blue means a face or edge is missing or lies elsewhere; blue where the drawing has nothing means it should not be there.
+"differences" lists the coloured areas with their positions, "unexplained" the lines without a face. "worse", when given, is your last attempt, which matched less well: do not repeat it.
+Work through every coloured area from the largest on: say in "working" what it is (wall, floor, web, boss, cone, hollow, foot, window) and which solid you add, cut, move or reshape. Mind the order of the list: a cut removes only what was added before it. Change several solids at once, keep what is green, read exact numbers from the printed sizes and the measured lines. Set "same" to true only when nothing but the two allowed kinds is left.`;
+
 const whole = (p) => p && centred({ name: p.name, material: p.material, base: { shape: 'box', length: p.size.length, width: p.size.width, diameter: 0, height: p.size.height }, holes: [], pockets: [], cavities: [], bottom: { holes: [], pockets: [], cavities: [] }, corners: { type: 'none', size: 0 }, solids: p.solids, sections: p.sections });
 const short = (s) => s?.solids && { name: s.name, material: s.material, size: { length: s.base.length, width: s.base.width, height: s.base.height }, solids: s.solids, sections: s.sections };
 const round = (v) => Math.round(v * 1000) / 1000;
@@ -63,21 +71,24 @@ async function drawn(spec) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'skydive-body-')); try { await buildPart(spec, dir); return { file: await picture(dir), dir }; } catch (e) { await rm(dir, { recursive: true, force: true }); return { error: e.message }; }
 }
 /** Reads the drawing, builds the part, lays the result beside the drawing and lets the reader correct itself. compared: whether the last comparison found nothing. */
-export async function readBody({ files, note, earlier, patient }, { text = '이 도면대로 만들어 줘', recent = [], look = ask, draw = drawn, measure = measureViews, rounds = 3 } = {}) {
+export async function readBody({ files, note, earlier, patient }, { text = '이 도면대로 만들어 줘', recent = [], look = ask, draw = drawn, measure = measureViews, rounds = 6, report } = {}) {
   const q = { model: CAREFUL, images: files, timeout: patient ? 900_000 : 600_000 }, told = earlier?.told; let a;
   const m = await measure(files, look).catch((e) => { console.error('views:', e.message); return null; });
   if (earlier?.spec?.solids) a = await put(look, { ...q, system: SYSTEM + READ, effort: 'low', schema: schema({ working: { type: 'string', maxLength: 12_000 } }) }, { note, current: short(earlier.spec), recent, ...(told && { told }), instruction: text });
   else a = await put(look, { ...q, images: [...files, ...(m?.pictures ?? [])], system: SYSTEM + READ, effort: 'medium', schema: schema({ working: { type: 'string', maxLength: 12_000 } }) }, { note, ...(m && { measured: m.measured }), recent, ...(earlier && { question: earlier.reply }), ...(told && { told }), instruction: text });
   if (a.action !== 'design' || validateSpec(a.spec).length) return a;
-  const rate = (spec) => (m ? against(spec, m.measured) : null); let compared = false, best = a, gap = rate(a.spec); const GOOD = 0.85;
-  for (let i = 0; i < rounds; i++) {
+  const views = m?.views ? await prepare(m.views).catch((e) => { console.error('sections:', e.message); return null; }) : null, rate = (spec) => (m ? judge(spec, views, against(spec, m.measured)) : null);
+  let compared = false, best = a, now = rate(a.spec), stuck = 0, tried = a.spec; const room = await mkdtemp(path.join(os.tmpdir(), 'skydive-over-'));
+  try { for (let i = 0; i < rounds && stuck < 2; i++) {
     const d = await draw(best.spec); try {
-      const c = await put(look, { ...q, images: [...files, ...(gap?.share < GOOD ? m.pictures : []), ...(d.file ? [d.file] : [])], system: SYSTEM + READ + (d.file ? CHECK : ''), effort: gap?.share < GOOD ? 'medium' : 'low', schema: schema({ working: { type: 'string', maxLength: 6000 }, same: { type: 'boolean' } }) }, { note, ...(m && { measured: m.measured }), earlier: short(best.spec), ...(gap && { unexplained: gap.missing }), ...(d.error && { failed: d.error }), instruction: text });
-      if (c.same && d.file) { compared = !gap || gap.share >= GOOD; break; } if (c.action !== 'design' || !c.spec || validateSpec(c.spec).length) break; const now = rate(c.spec); if (gap && !d.error && (now?.share ?? 0) < gap.share - 0.02) break; const slow = gap && gap.share < GOOD && !d.error && now.share < gap.share + 0.03; gap = now; best = { ...best, spec: c.spec, reply: c.reply || best.reply }; if (slow) break; // minutes per round: stop when it no longer gets anywhere
+      const over = views && now?.lines ? await paint(best.spec, views, now.lines.d, now.cut.sections, path.join(room, `over${i}`)) : null, poor = now && !now.good;
+      const c = await put(look, { ...q, images: [...(over ? [files[0], ...over] : files), ...(d.file ? [d.file] : [])], system: SYSTEM + READ + (d.file ? CHECK : '') + (over ? OVER : ''), effort: poor ? 'medium' : 'low', schema: schema({ working: { type: 'string', maxLength: 6000 }, same: { type: 'boolean' } }) }, { note, ...(m && { measured: m.measured }), earlier: short(best.spec), ...(now?.lines && { unexplained: now.lines.missing, differences: areas(now.cut) }), ...(stuck && tried !== best.spec && { worse: short(tried) }), ...(d.error && { failed: d.error }), instruction: text });
+      if (c.same && d.file) { compared = !poor; break; } if (c.action !== 'design' || !c.spec || validateSpec(c.spec).length) break;
+      const next = rate(c.spec), gain = now && !d.error ? next.score - now.score : 1; tried = c.spec; report?.(next, i); stuck = gain < 0.015 ? stuck + 1 : 0; if (gain < 0) continue; now = next; best = { ...best, spec: c.spec, reply: c.reply || best.reply }; // minutes per round: twice nothing gained is the end
     } catch (e) { console.error('compare:', e.message); break; } finally { if (d.dir) await rm(d.dir, { recursive: true, force: true }); }
-  }
-  const doubt = gap && gap.share < GOOD ? `도면에 그려진 선의 ${Math.round(gap.share * 100)}%만 이 모양과 맞습니다. 모양이 틀렸을 수 있으니 그대로 쓰지 마세요.` : ''; // said first: a fluent description must not hide it
-  return { action: 'design', view: 'none', reply: [doubt, best.reply].filter(Boolean).join(' '), working: best.working, spec: best.spec, body: true, compared, ...(doubt && { doubt }) };
+  } } finally { await rm(room, { recursive: true, force: true }); }
+  const doubt = !now ? '도면의 선을 재지 못해, 만든 모양이 도면과 맞는지 확인하지 못했습니다. 모양이 틀렸을 수 있으니 그대로 쓰지 마세요.' : !now.good ? `도면에 그려진 선의 ${Math.round(100 * (now.lines?.share ?? 0))}%${now.cut?.share ? `, 단면의 ${Math.round(100 * now.cut.share)}%` : ''}만 이 모양과 맞습니다. 모양이 틀렸을 수 있으니 그대로 쓰지 마세요.` : ''; // said first: a fluent description must not hide it
+  return { action: 'design', view: 'none', reply: [doubt, best.reply].filter(Boolean).join(' '), working: best.working, spec: best.spec, body: true, compared: compared || !!now?.good, ...(doubt && { doubt }) };
 }
 
 const SIDES = `Decide how the part on this technical drawing has to be modelled. The usual way starts from a plain block or disc and takes material away with tools that come straight from above and straight from below: plates, flanges, discs and hubs with holes, steps, pockets, spiral or curved recesses, bosses and through or stepped bores, also when a section shows them. That way fits nearly every drawing.

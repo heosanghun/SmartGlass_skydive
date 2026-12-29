@@ -25,8 +25,12 @@ function across(s) {
 }
 /** Is there material at (x, y, z)? Worked out from the numbers alone, without the solid modeller. */
 export function insideOf({ solids }) {
-  const list = solids.flatMap((s) => { const c = across(s), cut = split[s.axis]; return copies(s).map((m) => ({ add: s.op === 'add', in: (x, y, z) => { const [w, a, b] = cut(x * m.x, y * m.y, z); if (w <= s.from || w >= s.to) return false; const u = a - m.du, v = b - m.dv; return u > c.b[0] && v > c.b[1] && u < c.b[2] && v < c.b[3] && c.in(u, v, (w - s.from) / (s.to - s.from)); } })); }).reverse();
+  const list = solids.flatMap(testsOf).reverse();
   return (x, y, z) => { for (const s of list) if (s.in(x, y, z)) return s.add; return false; }; // the last one that reaches a point decides
+}
+/** One test per copy of a solid: { add, in(x, y, z) }. */
+function testsOf(s) {
+  { const c = across(s), cut = split[s.axis]; return copies(s).map((m) => ({ add: s.op === 'add', in: (x, y, z) => { const [w, a, b] = cut(x * m.x, y * m.y, z); if (w <= s.from || w >= s.to) return false; const u = a - m.du, v = b - m.dv; return u > c.b[0] && v > c.b[1] && u < c.b[2] && v < c.b[3] && c.in(u, v, (w - s.from) / (s.to - s.from)); } })); }
 }
 /** [x0, y0, z0, x1, y1, z1] around everything that is added. */
 export function extent({ solids }) {

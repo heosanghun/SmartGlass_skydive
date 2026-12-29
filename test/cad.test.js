@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildPart, misbuilt } from '../src/cad.js';
+import { buildPart, misbuilt, openStep } from '../src/cad.js';
 import { plate, flange } from './fixtures.js';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 0.01, `${a} != ${b}`);
@@ -32,4 +32,15 @@ test('a solid that is not what the dimensions say is noticed, also when only a r
   const ramp = (size) => ({ ...none, name: '나선', material: 'AL6061', base: { shape: 'box', length: 80, width: 60, diameter: 0, height: 25 }, cavities: [{ depth: 4, outline: ring(26), islands: [ring(8)], floor: { type: 'spiral', x: 0, y: 0, angle: size > 0 ? 90 : 0, size, end_depth: 14 } }], bottom: none, corners: { type: 'none', size: 0 } });
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cad-')); await buildPart(ramp(270), dir); const stl = await readFile(path.join(dir, 'part.stl'));
   assert.ok(misbuilt(ramp(270), stl) < 0.002); assert.ok(misbuilt(ramp(-270), stl) > 0.1); assert.ok(misbuilt({ ...ramp(270), holes: [{ x: 35, y: 25, diameter: 5, depth: 0, cbore_diameter: 0, cbore_depth: 0 }] }, stl) > 0.002);
+});
+
+test('a STEP file keeps its shape, is laid in the middle, and its bores are counted', { concurrency: true }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cad-')), r = await buildPart(plate, dir), out = await mkdtemp(path.join(os.tmpdir(), 'cad-')), o = await openStep(path.join(dir, 'part.step'), out, '판');
+  assert.deepEqual(o.report.size, r.size); near(o.report.volume_cm3, r.volume_cm3); assert.deepEqual(o.report.bores, [{ diameter: 11, count: 4 }, { diameter: 6.6, count: 4 }]); assert.equal(o.spec.step, true); // the rounded pocket corners are not bores
+  await assert.rejects(openStep(path.join(dir, 'spec.json'), out, 'x'), /열지 못했습니다/);
+});
+
+test('the NIST example opens as published: 680 x 860 x 400 mm', { concurrency: true }, async () => {
+  const out = await mkdtemp(path.join(os.tmpdir(), 'cad-')), { report } = await openStep(new URL('../examples/nist-ctc-02.stp', import.meta.url).pathname.replace(/^\/(?=[A-Za-z]:)/, ''), out, 'NIST');
+  assert.deepEqual(report.size, [680, 860, 400]); assert.equal(report.bores.find((b) => b.diameter === 8.38).count, 32); assert.match(await readFile(path.join(out, 'drawing.svg'), 'utf8'), /단면 A-A.*단면 B-B/);
 });

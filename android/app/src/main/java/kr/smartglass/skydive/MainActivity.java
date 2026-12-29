@@ -19,6 +19,8 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
@@ -40,7 +42,7 @@ public class MainActivity extends Activity {
     private static final String LOCAL = "http://localhost:8787"; // joined by "adb reverse"
     private final Handler main = new Handler(Looper.getMainLooper());
     private WebView web; private Ears ears; private Photos photos; private TextToSpeech voice; private boolean voiceReady; private SharedPreferences prefs;
-    private volatile String base; private byte[] test;
+    private ValueCallback<Uri[]> picked; private volatile String base; private byte[] test;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved); prefs = getSharedPreferences("app", MODE_PRIVATE); settings(getIntent());
@@ -52,6 +54,13 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return base == null || !r.getUrl().toString().startsWith(base + "/"); } // only our own pages get the microphone
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) { if (r.isForMainFrame()) away(); }
+        });
+        web.setWebChromeClient(new WebChromeClient() { // "STP 파일 열기": the tablet's own file picker
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> to, FileChooserParams how) {
+                if (picked != null) picked.onReceiveValue(null); picked = to;
+                try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 2); } catch (Exception e) { picked = null; return false; } // the tablet knows no file type for .stp
+                return true;
+            }
         });
         web.setDownloadListener((url, agent, disposition, type, size) -> { if (base != null && url.startsWith(base + "/parts/")) new Thread(() -> download(url)).start(); });
         ears = new Ears(this, this::tell);
@@ -68,6 +77,7 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) { begin(); }
     private void begin() { if (photos == null) photos = new Photos(this, () -> base, (pcm, result) -> main.post(() -> ears.transcribe(pcm, result))); away(); }
+    @Override protected void onActivityResult(int code, int result, Intent data) { if (code == 2 && picked != null) { picked.onReceiveValue(result == RESULT_OK && data != null && data.getData() != null ? new Uri[] { data.getData() } : null); picked = null; } }
     private boolean debuggable() { return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0; }
 
     /** adb shell am start -n kr.smartglass.skydive/.MainActivity --es server https://... : the address used when the laptop is not joined by adb. */
