@@ -29,30 +29,37 @@ test('a photo is stored, looked at once, and passed on with an instruction about
   assert.deepEqual(looks, [[1, 'photo']]);
   assert.equal(await readFile(path.join(a.dataDir, 'media/img-1/original.jpg'), 'utf8'), 'whole'); assert.equal(await (await fetch(`${a.base}/api/media/img-1/look-1.jpg`)).text(), 'small');
   await a.post('/api/command', { text: '이 도면대로 만들어 줘' }); await a.post('/api/command', { text: '두께 10' }); act = 'refuse'; await a.post('/api/command', { text: '7이요' }); await a.post('/api/command', { text: '두께 10' });
-  assert.deepEqual(heard.map((h) => h[1]), [1, 1, 1, 0]); // the first is the reading ahead, which also answers "이 도면대로 만들어 줘"; the answer to a question about the photo gets the picture too
+  assert.deepEqual(heard.map((h) => h[1]), [1, 1, 1, 1, 0]); // the first two are the readings ahead, which also answer "이 도면대로 만들어 줘"; the answer to a question about the photo gets the picture too
   assert.equal(heard[0][0], '도면입니다');
 });
 const send = async (a, id) => { await a.put(`/api/media/${id}/look-1.jpg`, 'x'); await a.put(`/api/media/${id}/original.jpg`, 'x'); await a.post('/api/media', { id, kind: 'photo', at: now() }); };
 test('a photographed drawing is read before anybody asks, and the plain request then needs no model', async (t) => {
   const heard = []; const a = await start(t, async () => note, async (text, _c, _r, photo) => { heard.push([text, photo?.earlier?.working]); return { action: 'design', view: 'none', reply: '판입니다', spec: plate, working: '가로 70' }; });
-  await send(a, 'd1'); const s = await a.settled(); assert.match(s.media[0].ready, /미리 읽어/); assert.equal(s.revisions.length, 0); // read, but nothing is made without a request
-  const made = await (await a.post('/api/command', { text: '이 도면 만들어 줘.' })).json(); assert.equal(made.reply, '판입니다'); assert.equal(heard.length, 1);
+  await send(a, 'd1'); const s = await a.settled(); assert.match(s.media[0].ready, /두 번 읽어 치수가 서로 같은/); assert.equal(s.revisions.length, 0); // read, but nothing is made without a request
+  const made = await (await a.post('/api/command', { text: '이 도면 만들어 줘.' })).json(); assert.equal(made.reply, '판입니다'); assert.equal(heard.length, 2);
   assert.equal((await a.state()).approved, null); assert.equal((await a.state()).revisions[0].asked.photo, 'd1');
-  await a.post('/api/command', { text: '이 도면대로 만들되 두께는 12로' }); assert.deepEqual(heard[1], ['이 도면대로 만들되 두께는 12로', '가로 70']); // anything more goes to the model, with the reading
+  await a.post('/api/command', { text: '이 도면대로 만들되 두께는 12로' }); assert.deepEqual(heard[2], ['이 도면대로 만들되 두께는 12로', '가로 70']); // anything more goes to the model, with the reading
+});
+test('when two readings of a drawing disagree, nothing is made and the operator is asked which is right', async (t) => {
+  let n = 0; const other = structuredClone(plate); other.pockets[0].y = 8; const heard = [];
+  const a = await start(t, async () => note, async (text, _c, _r, photo) => { heard.push([text, photo?.files.length, photo?.earlier?.readings?.length, photo?.note.details.length]); return { action: 'design', view: 'none', reply: '판입니다', spec: n++ === 1 ? other : plate, working: '' }; });
+  await send(a, 'd1'); const s = await a.settled(); assert.match(s.log.at(-1).text, /포켓 위치: 한가운데 또는 가운데에서 위로 8\. 도면을 보고 맞는 치수를 말씀해 주시겠어요\?$/); assert.deepEqual(heard.map((h) => h[3]), [1, 0]); // the second reader does not see the first notes
+  const made = await (await a.post('/api/command', { text: '이 도면 만들어 줘' })).json(); assert.equal(made.action, 'question'); assert.equal((await a.state()).revisions.length, 0); assert.equal(heard.length, 2);
+  assert.equal((await (await a.post('/api/command', { text: '한가운데가 맞아' })).json()).action, 'design'); assert.deepEqual(heard[2].slice(0, 3), ['한가운데가 맞아', 1, 2]); // the answer goes on with the picture and both readings
 });
 test('a request during the reading waits for it; a failed reading or another kind of photo changes nothing', async (t) => {
-  let free, calls = 0, kind = 'drawing'; const design = { action: 'design', view: 'none', reply: '판입니다', spec: plate };
-  const a = await start(t, async () => ({ ...note, kind }), () => { calls++; return new Promise((yes, no) => { free = (bad) => (bad ? no(new Error('끊김')) : yes(design)); }); });
+  let waiting = [], calls = 0, kind = 'drawing'; const design = { action: 'design', view: 'none', reply: '판입니다', spec: plate };
+  const a = await start(t, async () => ({ ...note, kind }), () => { calls++; return new Promise((yes, no) => waiting.push((bad) => (bad ? no(new Error('끊김')) : yes(design)))); }), free = (...bad) => waiting.splice(0).forEach((f, i) => f(bad[i]));
   const until = async (f) => { for (let i = 0; i < 200; i++) { if (await f()) return; await new Promise((r) => setTimeout(r, 10)); } throw new Error('too long'); };
-  await send(a, 'd1'); await until(() => calls === 1); const asked = a.post('/api/command', { text: '방금 찍은 도면 만들어 줘' }); await until(async () => (await a.state()).busy); free(); assert.equal((await (await asked).json()).reply, '판입니다'); assert.equal(calls, 1);
-  await send(a, 'd2'); await until(() => calls === 2); free(true); let s = await a.settled(); assert.equal(s.media[1].ready, undefined); assert.doesNotMatch(s.log.at(-1).text, /끊김/);
-  const again = a.post('/api/command', { text: '이 도면 만들어 줘' }); await until(() => calls === 3); free(); assert.equal((await (await again).json()).ok, true);
-  kind = 'tool'; await send(a, 't1'); await a.settled(); assert.equal(calls, 3);
+  await send(a, 'd1'); await until(() => calls === 2); const asked = a.post('/api/command', { text: '방금 찍은 도면 만들어 줘' }); await until(async () => (await a.state()).busy); free(); assert.equal((await (await asked).json()).reply, '판입니다'); assert.equal(calls, 2);
+  await send(a, 'd2'); await until(() => calls === 4); free(true, true); let s = await a.settled(); assert.equal(s.media[1].ready, undefined); assert.doesNotMatch(s.log.at(-1).text, /끊김/);
+  const again = a.post('/api/command', { text: '이 도면 만들어 줘' }); await until(() => calls === 6); free(false, true); assert.match((await (await again).json()).reply, /한 번만 읽은 결과/); // one reading failed: it says so
+  kind = 'tool'; await send(a, 't1'); await a.settled(); assert.equal(calls, 6);
 });
 test('a request about a photo that is still being looked at does not use the photo before it', async (t) => {
   let free; const used = []; let n = 0;
   const a = await start(t, () => (n++ ? new Promise((r) => { free = () => r({ ...note, summary: '새 사진' }); }) : note), async (text, _c, _r, photo) => { used.push(photo.note.summary); return { action: 'question', view: 'none', reply: '두께가 얼마인가요?', spec: null }; });
-  await send(a, 'd1'); await a.settled(); await send(a, 'd2'); const asked = a.post('/api/command', { text: '방금 찍은 사진 설명해 줘' }); await new Promise((r) => setTimeout(r, 50)); assert.equal(used.length, 1); free(); await asked; assert.ok(used.slice(1).every((v) => v === '새 사진'));
+  await send(a, 'd1'); await a.settled(); await send(a, 'd2'); const asked = a.post('/api/command', { text: '방금 찍은 사진 설명해 줘' }); await new Promise((r) => setTimeout(r, 50)); assert.equal(used.length, 2); free(); await asked; assert.ok(used.slice(2).every((v) => v === '새 사진'));
 });
 test('only the bare request counts as "make this drawing"', () => {
   for (const v of ['이 도면 만들어 줘', '이 도면으로 만들어 줘.', '방금 찍은 도면대로 만들어 주세요', '사진대로 그려 줘', '클로드, 이 도면 그대로 3D로 만들어 줘', '찍은 거 만들어 줘']) assert.ok(onlyMake(v), v);

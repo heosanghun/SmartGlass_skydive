@@ -10,6 +10,7 @@ import { makeProgram } from './cam.js';
 import { interpret as realInterpret } from './interpret.js';
 import { createLearner } from './learn/loop.js';
 import { examine as realExamine, hasOriginal, lookFiles, MEDIA_PATH, receive } from './media.js';
+import { readTwice } from './read.js';
 import { validateSpec, VIEWS } from './spec.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -64,11 +65,10 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     if (kind !== 'photo' || note.kind !== 'drawing' || looking.size || Date.now() - Date.parse(at) > PHOTO_MS) return; // looking: a newer photo is waiting, and only the newest is ever asked about
     reading.set(id, (async () => {
       try {
-        const { action, view, reply, spec, working } = await interpret('이 도면대로 만들어 줘', null, [], { note, files: await lookFiles(mediaDir, id) }, learner?.lessons() ?? []);
-        if (action !== 'question' && (action !== 'design' || validateSpec(spec).length)) return; // nothing to keep: the drawing is read again when it is asked for
-        await writeFile(earlierPath(id), JSON.stringify({ action, view, reply, spec, working }));
-        entry.ready = action === 'design' ? '도면 치수를 미리 읽어 두었습니다. "이 도면 만들어 줘"라고 하시면 바로 만듭니다.' : `도면을 미리 읽어 보니 확인할 것이 있습니다. ${reply}`;
-        if (!busy) { say('claude', entry.ready, 'photo'); photoAsked = action === 'question'; } // the next words may be the answer; if somebody is waiting already, the answer itself says it
+        const read = await readTwice(interpret, { note, files: await lookFiles(mediaDir, id) }, learner?.lessons() ?? []); if (!read) return; // the drawing is read again when it is asked for
+        await writeFile(earlierPath(id), JSON.stringify(read));
+        entry.ready = read.action === 'question' ? `도면을 미리 읽어 보니 확인할 것이 있습니다. ${read.reply}` : `${read.agreed ? '도면을 두 번 읽어 치수가 서로 같은 것을 확인했습니다.' : '도면 치수를 한 번만 읽었습니다. 꼭 확인해 주세요.'} "이 도면 만들어 줘"라고 하시면 바로 만듭니다.`;
+        if (!busy) { say('claude', entry.ready, 'photo'); photoAsked = read.action === 'question'; } // the next words may be the answer; if somebody is waiting already, the answer itself says it
       } catch (e) { console.error('read ahead:', e.message); } finally { reading.delete(id); await save(); publish(); }
     })().catch(console.error));
   }
@@ -84,6 +84,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       const photo = fresh ? { note: last.note, files: photoAsked || ABOUT_PHOTO.test(text) ? await lookFiles(mediaDir, last.id) : [] } : null;
       const only = Boolean(photo?.files.length) && onlyMake(text); if (only && reading.has(last.id)) { busy = '도면의 치수를 읽는 중'; publish(); await reading.get(last.id); }
       if (photo?.files.length) photo.earlier = await earlierOf(last.id);
+      if (only && !photo.earlier) { busy = '도면의 치수를 두 번 읽는 중'; publish(); photo.earlier = await readTwice(interpret, photo, learner?.lessons() ?? []); if (photo.earlier) await writeFile(earlierPath(last.id), JSON.stringify(photo.earlier)); }
       const answer = only && photo.earlier ? photo.earlier : await interpret(text, current, recent, photo, learner?.lessons() ?? []); photoAsked = Boolean(photo?.files.length) && answer.action === 'question';
       if (answer.action === 'view' && answer.view === 'example') return await example();
       if (answer.action === 'view' && VIEWS.includes(answer.view)) {
