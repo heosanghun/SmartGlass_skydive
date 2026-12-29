@@ -32,7 +32,7 @@ export async function inkOf(file, long = 1100) {
   for (let i = 0; i < w * h; i++) ink[i] = soft.data[i * step] - data[i] > 9 + 0.05 * soft.data[i * step] ? 1 : 0;
   // only the middle of each stroke counts, so that a thick line does not hide a small slip
   const thin = new Uint8Array(w * h); for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) { const i = y * w + x, v = data[i]; if (ink[i] && [1, w, w + 1, w - 1].some((d) => v <= data[i - d] && v <= data[i + d] && v + 3 < Math.max(data[i - 2 * d], data[i - d]) && v + 3 < Math.max(data[i + 2 * d], data[i + d]))) thin[i] = 1; }
-  return { w, h, ink: thin, near: distance(thin, w, h) };
+  return { w, h, ink: thin, near: distance(thin, w, h), grey: data };
 }
 function distance(ink, w, h) { // two passes, close enough to the true distance
   const d = new Float32Array(w * h).fill(1e4), D = Math.SQRT2; for (let i = 0; i < w * h; i++) if (ink[i]) d[i] = 0;
@@ -48,8 +48,8 @@ function mapping(q) {
   const g = (sx * dy2 - dx2 * sy) / det, h = (dx1 * sy - sx * dy1) / det, a = x1 - x0 + g * x1, b = x3 - x0 + h * x3, d = y1 - y0 + g * y1, e = y3 - y0 + h * y3;
   return (u, v) => { const s = (u + 1) / 2, t = (v + 1) / 2, w = g * s + h * t + 1; return [(a * s + b * t + x0) / w, (d * s + e * t + y0) / w]; };
 }
-/** The best place for the part's lines in the picture. near: { from: [x, y], to: [x, y], off } in shares of the picture: where its top left and bottom right corner lie, and how far off that may be. Returns { score, corners, lines: [{ name, edge, share, points }] }; share: how much of a line has ink under it. */
-export function fit(spec, picture, near = null) {
+/** The best place for the part's lines in the picture. near: { from: [x, y], to: [x, y], off } in shares of the picture: where its top left and bottom right corner lie, and how far off that may be. Returns { score, corners, lines: [{ name, edge, share, points }] }; share: how much of a line has ink under it. many: try that many places and return all results, best first. */
+export function fit(spec, picture, near = null, many = 0) {
   const { w, h, near: gaps } = picture, lines = planLines(spec), half = spec.base.shape === 'box' ? [spec.base.length / 2, spec.base.width / 2] : [spec.base.diameter / 2, spec.base.diameter / 2], all = lines.flatMap((l) => l.points.map(([x, y]) => [x / half[0], y / half[1]]));
   const at = ([x, y]) => { const i = Math.round(x), j = Math.round(y); return i < 0 || j < 0 || i >= w || j >= h ? 1e3 : gaps[j * w + i]; };
   const there = (q) => !near || [[q[3], near.from], [q[1], near.to]].every(([p, g]) => Math.abs(p[0] - g[0] * w) < near.off * w && Math.abs(p[1] - g[1] * h) < near.off * w);
@@ -57,17 +57,16 @@ export function fit(spec, picture, near = null) {
   const place = (cx, cy, size, turn, skew = 1) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => { const x = u * half[0] * size, y = -v * half[1] * size * skew, c = Math.cos(turn), s = Math.sin(turn); return [cx + x * c - y * s, cy + x * s + y * c]; }); // v up, picture y down
   const len = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), fair = (q) => { const [a, b, c, d] = q.map((p, i) => len(p, q[(i + 1) % 4])), t = (a + c) / (b + d) / (half[0] / half[1]); const area = Math.abs(q.reduce((s, p, i) => s + p[0] * q[(i + 1) % 4][1] - p[1] * q[(i + 1) % 4][0], 0)) / 2; return area > 0.4 * (a + c) * (b + d) * 0.5 && Math.min(a, b, c, d) > 0.12 * Math.min(w, h) && Math.max(a, b, c, d) > 0.25 * Math.min(w, h) && a / c > 0.75 && c / a > 0.75 && b / d > 0.75 && d / b > 0.75 && t > 0.7 && t < 1.43; }; // a photographed rectangle, not a sliver
   const few = all.filter((_, i) => i % Math.ceil(all.length / 160) === 0), big = Math.max(...half), long = Math.min(w, h); let best = [];
-  for (let size = (0.16 * long) / big; size < (0.52 * long) / big; size *= 1.05) for (let turn = -0.21; turn <= 0.22; turn += 0.035) { const s = 7; for (let cy = 0.2 * h; cy < 0.8 * h; cy += s * 1.5) for (let cx = 0.2 * w; cx < 0.8 * w; cx += s * 1.5) { const q = place(cx, cy, size, turn); if (there(q)) best.push([score(q, s, few), q]); } if (best.length > 4000) best = best.sort((a, b) => b[0] - a[0]).slice(0, 60); }
-  best.sort((a, b) => b[0] - a[0]); const starts = []; for (const b of best) { if (starts.length >= 14) break; if (!starts.some((s) => s[1].every((p, i) => Math.hypot(p[0] - b[1][i][0], p[1] - b[1][i][1]) < 14))) starts.push(b); }
+  for (let size = (0.16 * long) / big; size < (0.52 * long) / big; size *= 1.05) for (let turn = -0.21; turn <= 0.22; turn += 0.035) { const s = 7; for (let cy = 0.2 * h; cy < 0.8 * h; cy += s * 1.5) for (let cx = 0.2 * w; cx < 0.8 * w; cx += s * 1.5) { const q = place(cx, cy, size, turn); if (there(q)) best.push([score(q, s, few), q]); } if (best.length > 4000) best = best.sort((a, b) => b[0] - a[0]).slice(0, many ? 800 : 60); }
+  best.sort((a, b) => b[0] - a[0]); const starts = []; for (const b of best) { if (starts.length >= (many || 14)) break; if (!starts.some((s) => s[1].every((p, i) => Math.hypot(p[0] - b[1][i][0], p[1] - b[1][i][1]) < 14))) starts.push(b); }
   const polish = (q, sigma, steps, pts) => {
     let v = score(q, sigma, pts), moved = true; const moves = [[[0, 1, 2, 3], 1, 0], [[0, 1, 2, 3], 0, 1], ...[0, 1, 2, 3].flatMap((i) => [[[i], 1, 0], [[i], 0, 1]]), ...[[0, 1], [1, 2], [2, 3], [3, 0]].flatMap((l) => [[l, 1, 0], [l, 0, 1]])];
     for (const step of steps) for (moved = true; moved;) { moved = false; for (const [l, dx, dy] of moves) for (const s of [step, -step]) { const c = q.map((p, i) => (l.includes(i) ? [p[0] + dx * s, p[1] + dy * s] : p)), n = fair(c) ? score(c, sigma, pts) : 0; if (n > v + 1e-6) { q = c; v = n; moved = true; } } }
     return [v, q];
   };
-  let done = starts.map(([, q]) => polish(q, 6, [8, 4, 2], few)).sort((a, b) => b[0] - a[0]).slice(0, 5).map(([, q]) => polish(q, 2.5, [4, 2, 1], all)).map(([, q]) => polish(q, 1.5, [1, 0.5], all)).sort((a, b) => b[0] - a[0]);
-  if (!done.length) return { score: 0, corners: [], map: () => [0, 0], lines: [] };
-  const [value, corners] = done[0], m = mapping(corners), ok = 2;
-  return { score: value, corners, map: ([x, y]) => m(x / half[0], y / half[1]), lines: lines.map((l) => ({ ...l, share: l.points.filter(([x, y]) => at(m(x / half[0], y / half[1])) <= ok).length / l.points.length })) };
+  let done = starts.map(([, q]) => polish(q, 6, [8, 4, 2], few)).sort((a, b) => b[0] - a[0]).slice(0, many || 5).map(([, q]) => polish(q, 2.5, [4, 2, 1], all)).map(([, q]) => polish(q, 1.5, [1, 0.5], all)).sort((a, b) => b[0] - a[0]);
+  const ok = 2, result = ([value, corners]) => { const m = mapping(corners); return { score: value, corners, map: ([x, y]) => m(x / half[0], y / half[1]), lines: lines.map((l) => ({ ...l, share: l.points.filter(([x, y]) => at(m(x / half[0], y / half[1])) <= ok).length / l.points.length })) }; };
+  if (many) return done.map(result); return done.length ? result(done[0]) : { score: 0, corners: [], map: () => [0, 0], lines: [] };
 }
 /** The plan view straightened with the part's lines on it (green where there is ink, red where there is none) and rulers in mm around it. */
 export async function rectified(file, picture, result, spec, to) {
@@ -84,10 +83,17 @@ export async function check(spec, file, to, { bare = false } = {}) {
   if (to) await rectified(file, picture, bare ? { ...result, lines: result.lines.filter((l) => l.name === '바깥') } : result, spec, to);
   return { found: result.score > 0.3 && result.lines.every((l) => l.name !== '바깥' || l.share >= GOOD), ok: result.score > 0.85 && !bad.length, score: Math.round(result.score * 1000) / 1000, bad: bad.map((l) => ({ line: l.name, from: p(l.points[0]), to: p(l.points.at(-1)), share: Math.round(l.share * 100) / 100 })) };
 }
+/** Whether the four sides of a rectangle are drawn about equally dark. */
+function even({ w, h, grey }, { corners: q }) {
+  const dark = q.map((a, i) => { const b = q[(i + 1) % 4]; let sum = 0; for (let k = 0; k < 120; k++) { const u = (k + 0.5) / 120, x = Math.round(a[0] + (b[0] - a[0]) * u), y = Math.round(a[1] + (b[1] - a[1]) * u); if (x < 9 || y < 9 || x >= w - 9 || y >= h - 9) continue; let line = 255, paper = 0; for (let e = -3; e <= 3; e++) for (let g = -3; g <= 3; g++) line = Math.min(line, grey[(y + e) * w + x + g]); for (const [e, g] of [[-8, -8], [8, 8], [-8, 8], [8, -8]]) paper = Math.max(paper, grey[(y + e) * w + x + g]); sum += paper - line; } return sum; });
+  return Math.min(...dark) > 0.62 * Math.max(...dark);
+}
 /** The plan view straightened with rulers around it, before anything but the outer size (mm) of a square part is known. Returns whether its outer edge was found; only then the picture is written. */
-export async function ruled(file, { length, width }, near, to) {
-  const spec = { base: { shape: 'box', length, width, diameter: 0, height: 10 }, holes: [], pockets: [], cavities: [], corners: { type: 'none', size: 0 } }, picture = await inkOf(file), result = fit(spec, picture, near), found = result.lines.length === 4 && result.lines.every((l) => l.share >= 0.8);
-  if (!found) return false; const { corners: q } = result, at = ([x, y]) => [x / picture.w, y / picture.h];
+export async function ruled(file, { length, width }, to) {
+  const spec = { base: { shape: 'box', length, width, diameter: 0, height: 10 }, holes: [], pockets: [], cavities: [], corners: { type: 'none', size: 0 } }, picture = await inkOf(file), weakest = (r) => Math.min(...r.lines.map((l) => l.share)), all = fit(spec, picture, null, 60).filter((r) => r.lines.length === 4 && weakest(r) >= 0.85 && even(picture, r)).sort((a, b) => weakest(b) - weakest(a) || b.score - a.score);
+  // A rectangle of dimension lines has a gap somewhere or is drawn thinner. One line of the part may still stand in for its edge when the corners are cut: then the larger rectangle is meant.
+  if (!all.length || weakest(all[0]) < 0.93) return false; const area = ({ corners: q }) => Math.abs(q.reduce((s, p, i) => s + p[0] * q[(i + 1) % 4][1] - p[1] * q[(i + 1) % 4][0], 0)) / 2, around = (r) => r.corners.every(([x, y], i) => { const [u, v] = all[0].corners[i], left = i === 0 || i === 3, low = i < 2; return (left ? x < u + 5 : x > u - 5) && (low ? y > v - 5 : y < v + 5); });
+  const result = all.filter(around).sort((a, b) => area(b) - area(a))[0], other = all.find((r) => !around(r) && weakest(r) > 0.93 && area(r) > area(result)); if (other) return false; const { corners: q } = result, at = ([x, y]) => [x / picture.w, y / picture.h];
   await writeFile(`${file}.json`, JSON.stringify({ from: at(q[3]), to: at(q[1]), off: 0.03 })); await rectified(file, picture, result, spec, to); return true; // the next check need not search again
 }
 /** The photograph with the part's lines on it: green where there is ink, red where there is none. */

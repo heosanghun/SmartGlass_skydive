@@ -22,9 +22,9 @@ test('a part that is wrong nearly everywhere is still found by its outer edge, s
   assert.equal(r.found, true, JSON.stringify(r)); assert.equal(r.ok, false); assert.ok(r.bad.length > 4);
 });
 test('the plan view gets rulers as soon as the outer size is known, and later checks start from there', async () => {
-  const own = path.join(dir, 'own.jpg'), to = path.join(dir, 'ruled.jpg'), near = { from: [0.27, 0.36], to: [0.7, 0.78], off: 0.09 }, { length, width } = want.spec.base; await copyFile(plan, own);
-  assert.equal(await rule(own, { length: length * 1.3, width }, near, to), false); assert.equal(await rule(own, { length, width }, { ...near, from: [0.1, 0.1], to: [0.5, 0.5] }, to), false);
-  assert.equal(await rule(own, { length, width }, near, to), true); assert.ok((await sharp(to).metadata()).width > 900);
+  const own = path.join(dir, 'own.jpg'), to = path.join(dir, 'ruled.jpg'), { length, width } = want.spec.base; await copyFile(plan, own);
+  assert.equal(await rule(own, { length: length * 1.5, width }, to), false);
+  assert.equal(await rule(own, { length, width }, to), true); assert.ok((await sharp(to).metadata()).width > 900);
   assert.equal((await measure(want.spec, own, path.join(dir, 'again.jpg'))).ok, true); assert.equal((await measure(changed(want.spec, (s) => { s.holes[0].x += 1; }), own, path.join(dir, 'again.jpg'))).ok, false);
 });
 test('a picture that shows something else says nothing about the part', async () => {

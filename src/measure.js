@@ -7,6 +7,6 @@ const beside = (workerData) => new Promise((resolve) => {
 });
 /** check() and ruled() of fit.js beside the server: they take some seconds of pure calculation. Null when that fails: then the drawing is read as if there were no plan view. */
 export const measure = (spec, file, to, how) => beside({ spec, file, to, how });
-export const rule = (file, size, near, to) => beside({ file, size, near, to });
-if (!isMainThread && workerData?.size) parentPort.postMessage(await ruled(workerData.file, workerData.size, workerData.near, workerData.to));
+export const rule = (file, size, to) => beside({ file, size, to });
+if (!isMainThread && workerData?.size) parentPort.postMessage(await ruled(workerData.file, workerData.size, workerData.to));
 if (!isMainThread && workerData?.spec) parentPort.postMessage(await check(workerData.spec, workerData.file, workerData.to, workerData.how));

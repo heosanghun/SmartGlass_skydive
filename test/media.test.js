@@ -4,7 +4,8 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
-import { enlarge, examine } from '../src/media.js';
+import { addRuler, enlarge, examine } from '../src/media.js';
+import { exercise } from '../src/learn/practice.js';
 import { createApp, onlyMake } from '../src/server.js';
 import { plate } from './fixtures.js';
 
@@ -94,10 +95,16 @@ test('small print is cut out of the original at the named cells and looked at ag
   const red = await sharp({ create: { width: 250, height: 250, channels: 3, background: '#f00' } }).png().toBuffer();
   await sharp({ create: { width: 3000, height: 4000, channels: 3, background: '#fff' } }).composite([{ input: red, left: 500, top: 1000 }]).jpeg().toFile(original); await sharp(original).resize(1176).jpeg().toFile(look1); // cell C5
   const asked = [], reply = (closer) => ({ ...note, closer });
-  assert.deepEqual(await examine([look1], { kind: 'photo', original }, async (q) => { asked.push(q.images.map((f) => path.basename(f))); if (q.schema.properties.views) return { views: [{ picture: 1, view: 'section', from: 'A1', to: 'D4' }, { picture: 1, view: 'plan', from: 'F6', to: 'K11' }] }; return reply(asked.length === 1 ? [{ from: 'C5', to: 'C5' }] : []); }), note);
+  assert.deepEqual(await examine([look1], { kind: 'photo', original }, async (q) => { if (q.schema.properties.numbers) return { numbers: '', width: 0, height: 0 }; asked.push(q.images.map((f) => path.basename(f))); if (q.schema.properties.views) return { views: [{ picture: 1, view: 'section', from: 'A1', to: 'D4' }, { picture: 1, view: 'plan', from: 'F6', to: 'K11' }] }; return reply(asked.length === 1 ? [{ from: 'C5', to: 'C5' }] : []); }), note);
   assert.deepEqual(asked, [['look-1.jpg', 'grid.jpg'], ['grid-2.jpg'], ['look-1.jpg', 'look-2.jpg', 'look-3.jpg', 'look-4.jpg']]);
   const plan = await sharp(path.join(dir, 'plan.jpg')).stats(); assert.ok(plan.channels[0].mean > 240 && plan.channels[1].mean < 60, 'the plan view is cut out of the middle of the enlarged part');
   const { data, info } = await sharp(path.join(dir, 'look-2.jpg')).raw().toBuffer({ resolveWithObject: true }), at = (x, y) => [...data.subarray((Math.round(y * info.height) * info.width + Math.round(x * info.width)) * info.channels).subarray(0, 3)];
   assert.ok(at(0.5, 0.5)[1] < 60 && at(0.25, 0.25)[1] < 60 && at(0.05, 0.05)[1] > 200, 'the red cell fills the middle'); assert.ok(info.width >= 1100);
   assert.equal((await enlarge(original, [{ from: 'L16', to: 'P16' }], dir)).length, 1); // past the edge of an upright photo: cut to what exists
+});
+test('a drawing gets a plan view with rulers only when two looks agree on the overall size', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'sky-')), { picture, want } = await exercise(6, 3, 'drawing'), { width, height } = await sharp(picture).metadata(), { length, width: across } = want.spec.base; await sharp(picture).extract({ left: 0, top: 0, width, height: Math.round(height * 0.72) }).jpeg().toFile(path.join(dir, 'plan.jpg'));
+  const ends = (h) => ({ numbers: '', width: length, height: h }); let n = 0;
+  assert.equal(await addRuler(dir, 'look-6.jpg', async () => ends(n++ ? across : across + 2)), null);
+  const file = await addRuler(dir, 'look-6.jpg', async () => ends(across)); assert.equal(path.basename(file ?? 'none'), 'look-6.jpg'); assert.ok((await sharp(file).metadata()).width > 900);
 });
