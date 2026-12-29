@@ -1,6 +1,6 @@
 import { afterCall, loudness, patience, unfinished } from '/wake.js';
 const $ = (id) => document.getElementById(id), say = (id, text) => { $(id).querySelector('span').textContent = text; }; // a button keeps its icon
-// In the tablet app "Skydive" is the app itself: it listens through the glasses microphone and answers through the glasses.
+// In the tablet app (AXIDE) window.Skydive is the app itself: it listens through the glasses microphone and answers through the glasses.
 const app = window.Skydive ?? null; let turn = 0, current = null, spoken = null;
 class AppRecognition { start() { current = this; app.listen(++turn); } stop() { app.stop(); } abort() { app.abort(); } }
 window.skydiveEvent = (id, type, value) => {
