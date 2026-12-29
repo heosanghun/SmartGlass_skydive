@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { readBody } from './body.js';
 import { difference, surface } from './learn/grade.js';
-import { measure as realMeasure } from './measure.js';
+import { measure as realMeasure, section as realSection } from './measure.js';
+import { heightsOf } from './section.js';
 import { validateSpec } from './spec.js';
 
 // A clear drawing is still misread now and then, and never in a way the reader notices. Two independent readings seldom slip in the same place.
@@ -67,16 +68,20 @@ function rim(spec) {
   const [z] = [...levels].sort((a, b) => b[1] - a[1])[0], deep = [...new Set(spec.cavities.map((c) => mm(c.depth)))].join(', '); return z ? `바깥 테두리가 맨 윗면보다 ${mm(z)}mm 낮고 가운데가 솟아 있습니다` : `바깥 테두리가 맨 윗면이고 안쪽을 ${deep}mm 깊이로 팝니다`;
 }
 const YES = /^(네|넵|예|응|어|맞아|맞아요|맞습니다|맞네|그래|그래요|좋아|좋아요|오케이|확인)([,. ]*(네|맞아|맞아요|맞습니다|그대로|그렇게|만들어|만들어 ?줘|해 ?줘|진행해 ?줘))*[.!]*$/;
-/** Reads a photographed drawing like readBoth(). Which side of a free outline is high and which is low was read wrongly in the same way by both readers before, so agreement proves nothing about it: the operator is asked once. */
+/** Reads a photographed drawing like readBoth(). Which side of a free outline is high and which is low was read wrongly in the same way by both readers before, so agreement proves nothing about it. The hatching of a section view shows it: that is measured. When it cannot be measured, the operator is asked once. */
 export async function readTwice(interpret, photo, lessons, how = {}) {
   if (photo.note?.body) return (how.readBody ?? readBody)(photo, { ...(how.text && { text: how.text }), recent: how.recent ?? [] }).catch((e) => { console.error('body:', e.message); return null; });
   const { earlier } = photo; if (earlier?.heights && YES.test((how.text ?? '').trim())) return { ...earlier.readings[0], agreed: true };
-  const r = await readBoth(interpret, photo, lessons, how); if (r?.action !== 'design' || !r.spec.cavities.length || earlier?.heights) return r;
+  const dir = path.dirname(photo.files[0] ?? ''), cuts = dir !== '.' && existsSync(dir) && !earlier?.heights ? readdirSync(dir).filter((f) => /^section-\d\.jpg$/.test(f)).map((f) => path.join(dir, f)) : [], look = async (spec) => (cuts.length && spec?.cavities.length ? await heightsOf(spec, cuts, how.section ?? realSection).catch((e) => { console.error('section:', e.message); return null; }) : null);
+  let r = await readBoth(interpret, photo, lessons, how, look); const parts = r?.action === 'design' ? [r.spec] : r?.lines ? r.readings.map((v) => v.spec) : [], first = (await Promise.all(parts.map(look))).filter(Boolean).sort((a, b) => b.share - a.share)[0];
+  const sure = (r) => ({ ...r, agreed: true, section: true, ...(r.rough && { reply: `${r.reply} 다만 외곽선 일부가 사진과 조금 어긋나니 꼭 확인해 주세요.` }) });
+  if (first && !(first.settled && r.action === 'design')) { const again = await readBoth(interpret, { ...photo, note: { ...photo.note, section: first.words } }, lessons, how, look); if (again?.action === 'design') { r = again; if ((await look(r.spec))?.settled) return sure(r); } } else if (first) return sure(r);
+  if (r?.action !== 'design' || !r.spec.cavities.length || earlier?.heights) return r;
   return { action: 'question', view: 'none', spec: null, heights: true, reply: `도면의 외곽선을 읽었습니다. 제가 보기에는 ${rim(r.spec)}. 단면도와 같으면 "맞아"라고, 다르면 어디가 몇 mm 낮은지 말씀해 주시겠어요?`, readings: [keep(r)] };
 }
 /** Reads a photographed drawing twice, at the same time and without knowledge of each other. The answer is a part only when both agree; null when nothing could be read.
  *  The words are the plain request, or what the operator answered to a question about the drawing. */
-async function readBoth(interpret, { note, files, earlier, patient }, lessons, { text = '이 도면대로 만들어 줘', current = null, recent = [], measure = realMeasure } = {}) {
+async function readBoth(interpret, { note, files, earlier, patient }, lessons, { text = '이 도면대로 만들어 줘', current = null, recent = [], measure = realMeasure } = {}, look = async () => null) {
   const plan = [path.join(path.dirname(files[0] ?? ''), 'plan.jpg')].find((f) => existsSync(f));
   const measured = () => (plan && existsSync(`${plan}.json`) ? JSON.parse(readFileSync(`${plan}.json`, 'utf8')).measured : null); // known from the start, or since a first part met the outer edge
   const put = (photo) => interpret(text, current, recent, measured() ? { ...photo, note: { ...photo.note, measured: measured() } } : photo, lessons).then(good, (err) => { console.error('reading:', err.message); return null; });
@@ -93,10 +98,11 @@ async function readBoth(interpret, { note, files, earlier, patient }, lessons, {
   if (!a && !b) return null;
   if (!a || !b) { const r = keep(a ?? b); return r.action === 'design' ? { ...r, reply: `${r.reply} 한 번만 읽은 결과이니 치수를 꼭 확인해 주세요.` } : r; }
   if (a.action === 'question' || b.action === 'question') return { ...keep(a.action === 'question' ? a : b), readings: [keep(a), keep(b)] }; // one of them misses something
-  const found = differences(a.spec, b.spec); if (!found.length) return { ...keep(a), agreed: true };
+  const found = differences(a.spec, b.spec), same = b.fits && !a.fits ? b : a; if (!found.length) return { ...keep(same), agreed: true, ...(same.fits === false && { rough: true }) };
   if (a.fits !== b.fits && (a.fits || b.fits) && depths(a.spec) === depths(b.spec)) return { ...keep(a.fits ? a : b), agreed: true, measured: true }; // the picture itself has decided
+  if (found.every((d) => d.what === OUTLINE || d.what === '윤곽 포켓 개수')) { const seen = await Promise.all([a, b].map((r) => look(r.spec))), right = [a, b].filter((r, i) => seen[i]?.settled && r.fits !== false); if (right.length === 1) return { ...keep(right[0]), agreed: true, measured: true }; } // the same lines, but one of them took high for low: the section has decided
   const readings = [keep(a), keep(b)];
-  if (found.every((d) => d.what === OUTLINE)) return { action: 'question', view: 'none', spec: null, reply: `도면을 두 번 읽었는데 ${OUTLINE}가 서로 다릅니다. 곡선은 잘못 읽기 쉬우니, 도면이 화면에 꽉 차게 가까이에서 다시 찍어 주시겠어요?`, readings }; // nobody can say a whole outline
+  if (found.every((d) => d.what === OUTLINE)) return { action: 'question', view: 'none', spec: null, reply: `도면을 두 번 읽었는데 ${OUTLINE}가 서로 다릅니다. 곡선은 잘못 읽기 쉬우니, 도면이 화면에 꽉 차게 가까이에서 다시 찍어 주시겠어요?`, readings, lines: true }; // nobody can say a whole outline
   const shown = found.slice(0, 3).map((d) => (d.first === '첫 번째' ? `${d.what}가 서로 다릅니다` : `${d.what}: ${d.first} 또는 ${d.second}`)).join('. ');
   return { action: 'question', view: 'none', spec: null, reply: `도면을 두 번 읽었는데 결과가 다릅니다. ${shown}${found.length > 3 ? `. 이 밖에 ${found.length - 3}곳이 더 다릅니다` : ''}. 도면을 보고 맞는 치수를 말씀해 주시겠어요?`, readings };
 }

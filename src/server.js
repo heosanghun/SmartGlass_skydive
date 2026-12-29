@@ -107,7 +107,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       try {
         const read = await readTwice(interpret, { note, files: await lookFiles(mediaDir, id), patient: true }, learner?.lessons() ?? []); if (!read) return; // the drawing is read again when it is asked for
         await writeFile(earlierPath(id), JSON.stringify(read));
-        entry.ready = read.action === 'question' ? `도면을 미리 읽어 보니 확인할 것이 있습니다. ${read.reply}` : `${read.body ? `속이 빈 부품이라 입체를 쌓아 만들었습니다.${read.compared ? ' 만든 모양을 도면과 견주어 다른 곳을 찾지 못했습니다.' : read.doubt ? ` ${read.doubt}` : ''} 치수는 꼭 확인해 주세요.` : read.agreed ? '도면을 두 번 읽어 치수가 서로 같은 것을 확인했습니다.' : '도면 치수를 한 번만 읽었습니다. 꼭 확인해 주세요.'} "이 도면 만들어 줘"라고 하시면 바로 만듭니다.`;
+        entry.ready = read.action === 'question' ? `도면을 미리 읽어 보니 확인할 것이 있습니다. ${read.reply}` : `${read.body ? `속이 빈 부품이라 입체를 쌓아 만들었습니다.${read.compared ? ' 만든 모양을 도면과 견주어 다른 곳을 찾지 못했습니다.' : read.doubt ? ` ${read.doubt}` : ''} 치수는 꼭 확인해 주세요.` : read.rough ? '도면을 두 번 읽어 치수는 서로 같았지만, 외곽선 일부가 사진과 조금 어긋납니다. 꼭 확인해 주세요.' : read.agreed ? '도면을 두 번 읽어 치수가 서로 같은 것을 확인했습니다.' : '도면 치수를 한 번만 읽었습니다. 꼭 확인해 주세요.'} "이 도면 만들어 줘"라고 하시면 바로 만듭니다.`;
         if (!busy) { say('claude', entry.ready, 'photo'); photoAsked = read.action === 'question'; } // the next words may be the answer; if somebody is waiting already, the answer itself says it
       } catch (e) { console.error('read ahead:', e.message); } finally { reading.delete(id); await save(); publish(); }
     })().catch(console.error));
