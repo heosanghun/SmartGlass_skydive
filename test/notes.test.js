@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { mend, noteOf } from '../src/notes.js';
@@ -30,4 +30,10 @@ test('remarks are stored with the part, answer questions, can be corrected and r
   await a.post('/api/command', { text: '방금 찍은 영상 설명해 줘' }); assert.equal(seen.at(-1)[1], '여기는 천천히 넣어요. 절삭유 충분히');
   assert.equal((await a.post('/api/notes', { id: n[1].id, text: '이송을 낮춥니다' })).status, 200); assert.equal((await a.post('/api/notes', { remove: n[0].id })).status, 200); assert.equal((await a.post('/api/notes', { remove: 'x' })).status, 404); assert.equal((await a.post('/api/notes', { text: ' ' })).status, 400);
   const b = await start(); assert.deepEqual((await b.get('/api/notes')).map((v) => v.text), ['이송을 낮춥니다', '여기는 천천히 넣어요. 절삭유 충분히']); assert.match(await b.text('/notes.txt'), /이송을 낮춥니다/);
+});
+test('the first change of a day keeps a copy of the state before it, and only fourteen copies stay', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sky-')), dir = path.join(dataDir, 'backup'); await mkdir(dir); await writeFile(path.join(dataDir, 'state.json'), JSON.stringify({ revisions: [], current: 0, approved: null, log: [], notes: [{ id: 'a', at: new Date().toISOString(), text: '먼저 있던 것', kind: 'typed' }] })); for (let i = 1; i <= 16; i++) await writeFile(path.join(dir, `state-2025-01-${String(i).padStart(2, '0')}.json`), '{}');
+  const server = await createApp({ dataDir }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => { server.closeAllConnections(); server.close(); });
+  for (const text of ['새 것', '또 새 것']) assert.equal((await fetch(`http://localhost:${server.address().port}/api/notes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })).status, 200);
+  const files = (await readdir(dir)).sort(); assert.equal(files.length, 14); assert.deepEqual(JSON.parse(await readFile(path.join(dir, files.at(-1)), 'utf8')).notes.map((n) => n.text), ['먼저 있던 것']); assert.equal(files[0], 'state-2025-01-04.json');
 });

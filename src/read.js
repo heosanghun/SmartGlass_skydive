@@ -42,8 +42,8 @@ const keep = ({ action, view, reply, spec, working }) => ({ action, view, reply,
 const plain = ({ working, readings, ...r }) => ({ ...r, ...(readings && { readings: readings.map(plain) }) }); // an earlier reading without its reasoning
 /** Reads a photographed drawing twice, at the same time and without knowledge of each other. The answer is a part only when both agree; null when nothing could be read.
  *  The words are the plain request, or what the operator answered to a question about the drawing. */
-export async function readTwice(interpret, { note, files, earlier }, lessons, { text = '이 도면대로 만들어 줘', current = null, recent = [] } = {}) {
-  const ask = (n, e) => interpret(text, current, recent, { note: n, files, ...(e && { earlier: e }) }, lessons).then(good, (err) => { console.error('reading:', err.message); return null; });
+export async function readTwice(interpret, { note, files, earlier, patient }, lessons, { text = '이 도면대로 만들어 줘', current = null, recent = [] } = {}) {
+  const ask = (n, e) => interpret(text, current, recent, { note: n, files, ...(patient && { patient }), ...(e && { earlier: e }) }, lessons).then(good, (err) => { console.error('reading:', err.message); return null; });
   // What the first look noted and how an earlier reading reasoned can mislead: one reader does not get to see it.
   const [a, b] = await Promise.all([ask(note, earlier), ask({ ...note, details: [], unclear: [] }, earlier && plain(earlier))]);
   const other = [a, b].find((r) => r && !['design', 'question'].includes(r.action)); if (other) return keep(other); // not about making it after all

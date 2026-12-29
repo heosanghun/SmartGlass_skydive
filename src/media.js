@@ -30,7 +30,7 @@ const CELL = '^[A-P]([1-9]|1[0-6])$';
 const schema = { type: 'object', additionalProperties: false, required: ['kind', 'summary', 'details', 'unclear', 'closer'],
   properties: { closer: { type: 'array', maxItems: 4, items: { type: 'object', additionalProperties: false, required: ['from', 'to'], properties: { from: { type: 'string', pattern: CELL }, to: { type: 'string', pattern: CELL } } } }, kind: { type: 'string', enum: ['drawing', 'machining', 'screen', 'tool', 'part', 'other'] }, summary: text(200), details: { type: 'array', maxItems: 12, items: text(200) }, unclear: { type: 'array', maxItems: 6, items: text(200) } } };
 const SYSTEM = `You look at one photo, or at frames of one video in time order, taken with smart glasses in a machine shop, and note what a machinist would need. Answer in plain polite Korean.
-- kind: drawing (a technical drawing), machining (a machine at work or being set up), screen (a controller or CAM screen), tool, part, other.
+- kind: drawing (a technical drawing, also one that is shown on a computer screen), machining (a machine at work or being set up), screen (a machine controller or a CAM program, without a dimensioned drawing), tool, part, other.
 - summary: one or two short sentences saying what is visible.
 - details: facts read from the picture, one per line: every dimension, note and tolerance of a drawing; displayed values, codes, tool numbers, spindle speed, feed; order of actions in a video. [] when there are none.
 - unclear: anything you could not read or had to guess. Never invent a number. Do not describe or identify people.

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { readdir, readFile, rm, writeFile, mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -37,8 +37,14 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   const revDir = (rev) => path.join(dataDir, `r${String(rev).padStart(4, '0')}`);
   const view = () => ({ ...state, log: state.log.slice(-40), media: state.media.slice(-12), notes: state.notes.length, looking: looking.size, reading: reading.size, busy, look, learn: learner?.brief() ?? null });
   const publish = () => { const msg = `data: ${JSON.stringify(view())}\n\n`; for (const r of listeners) r.write(msg); };
+  /** The first change of a day keeps a copy of how things stood: drawings, conversation and know-how of the last 14 working days. */
+  let copied = '';
+  async function backUp() {
+    const day = new Date().toLocaleDateString('sv'), dir = path.join(dataDir, 'backup'), file = path.join(dir, `state-${day}.json`); if (copied === day) return; copied = day;
+    try { const now = await readFile(statePath); await mkdir(dir, { recursive: true }); await writeFile(file, now, { flag: 'wx' }); for (const f of (await readdir(dir)).filter((n) => /^state-[\d-]+\.json$/.test(n)).sort().slice(0, -14)) await rm(path.join(dir, f)); } catch (e) { if (!['ENOENT', 'EEXIST'].includes(e.code)) console.error('backup:', e.message); }
+  }
   let saving = Promise.resolve(); // one write at a time: photos and instructions finish independently
-  const save = () => (saving = saving.catch(() => {}).then(async () => { await writeFile(`${statePath}.tmp`, JSON.stringify(state)); await rename(`${statePath}.tmp`, statePath); }));
+  const save = () => (saving = saving.catch(() => {}).then(async () => { await backUp(); await writeFile(`${statePath}.tmp`, JSON.stringify(state)); await rename(`${statePath}.tmp`, statePath); }));
   const say = (who, text, kind = 'info') => { state.log.push({ at: new Date().toISOString(), who, text, kind }); state.log = state.log.slice(-200); };
   const finish = async () => { busy = null; await save(); publish(); };
 
@@ -67,7 +73,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     if (kind !== 'photo' || note.kind !== 'drawing' || looking.size || Date.now() - Date.parse(at) > PHOTO_MS) return; // looking: a newer photo is waiting, and only the newest is ever asked about
     reading.set(id, (async () => {
       try {
-        const read = await readTwice(interpret, { note, files: await lookFiles(mediaDir, id) }, learner?.lessons() ?? []); if (!read) return; // the drawing is read again when it is asked for
+        const read = await readTwice(interpret, { note, files: await lookFiles(mediaDir, id), patient: true }, learner?.lessons() ?? []); if (!read) return; // the drawing is read again when it is asked for
         await writeFile(earlierPath(id), JSON.stringify(read));
         entry.ready = read.action === 'question' ? `도면을 미리 읽어 보니 확인할 것이 있습니다. ${read.reply}` : `${read.agreed ? '도면을 두 번 읽어 치수가 서로 같은 것을 확인했습니다.' : '도면 치수를 한 번만 읽었습니다. 꼭 확인해 주세요.'} "이 도면 만들어 줘"라고 하시면 바로 만듭니다.`;
         if (!busy) { say('claude', entry.ready, 'photo'); photoAsked = read.action === 'question'; } // the next words may be the answer; if somebody is waiting already, the answer itself says it
