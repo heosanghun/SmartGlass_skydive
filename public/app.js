@@ -15,7 +15,7 @@ function show() {
 /** The pages with the part move themselves; the others only have to give way to one of them. */
 function move(command) {
   const page = $('screen').contentWindow.location; if (!['/learn', '/notes'].includes(page.pathname) || page.pathname === `/${command}`) return;
-  page.assign(['learn', 'notes'].includes(command) ? `/${command}` : command === 'turn_over' ? '/machine#2' : ['simulate', 'gcode', 'resume', 'restart', 'finish'].includes(command) ? '/machine' : `/#${command}`);
+  page.assign(['learn', 'notes'].includes(command) ? `/${command}` : command === 'turn_over' ? '/machine#2' : command.startsWith('setup_') ? `/machine#${command.at(-1)}` : ['simulate', 'gcode', 'resume', 'restart', 'finish'].includes(command) ? '/machine' : `/#${command}`);
 }
 live((state) => {
   if (asked !== null && state.look.seq !== asked && state.look.command) move(state.look.command); asked = state.look.seq;

@@ -2,9 +2,12 @@
 const T59 = Math.tan((59 * Math.PI) / 180);
 export const profile = (tool, r) => tool.type === 'ball' ? tool.d / 2 - Math.sqrt(Math.max(0, (tool.d * tool.d) / 4 - r * r)) : tool.type === 'drill' ? r / T59 : tool.type === 'spot' || tool.type === 'chamfer' ? r : 0;
 
+/** How a point of the part (measured from its middle) lies in a clamping: for x, y and z of the program, which axis of the part it is and in which direction. */
+export const placed = (up, turned) => { const r = up === 'x' ? [[2, -1], [1, 1], [0, 1]] : up === 'y' ? [[0, 1], [2, -1], [1, 1]] : [[0, 1], [1, 1], [2, 1]]; return turned ? [[r[0][0], -r[0][1]], r[1], [r[2][0], -r[2][1]]] : r; };
+
 export class Stock {
   constructor(stock, cells = 260_000) {
-    this.stock = stock;
+    this.stock = stock; this.cells = cells;
     const { length: L, width: W, cx = 0, cy = 0 } = stock; // cx, cy: where the middle of the stock is in program coordinates
     this.cell = Math.max(0.1, Math.sqrt((L * W) / cells));
     this.nx = Math.ceil(L / this.cell) + 5; this.ny = Math.ceil(W / this.cell) + 5;
@@ -22,7 +25,7 @@ export class Stock {
       if (!inside) { if (shape !== 'box') { dx = -x / r; dy = -y / r; } else if (Math.abs(x) > L / 2) dx = -Math.sign(x); else dy = -Math.sign(y); }
       this.mark.set([128 + dx * 127, 128 + dy * 127, 0, 255], k * 4);
     }
-    this.removed = 0; if (this.turned) this.turnOver(this.turned);
+    this.removed = 0; if (this.turned) this.turnOver(this.turned); if (this.given) { this.h.set(this.given.h); this.mark.set(this.given.mark); }
   }
   /** Puts in the workpiece another run has left, turned over about Y. height: of the finished part, which joins the two zero points. */
   turnOver(done) {
@@ -31,6 +34,27 @@ export class Stock {
       const q = j * nx + nx - 1 - i; this.under[k] = -height - first.h[q];
       if (first.mark[q * 4 + 2]) this.mark.set([255 - first.mark[q * 4], first.mark[q * 4 + 1], h[k] > bottom ? 0 : 255, first.mark[q * 4 + 3]], k * 4);
     }
+  }
+  /** Puts in the workpiece that earlier clampings have left, seen from another side. earlier and me: { grid, up, turned, height }; target: the finished part on this grid. */
+  takeOver(earlier, me, target) {
+    const { nx, ny, cell: c, h, mark } = this, { bottom, top } = this.stock, mine = placed(me.up, me.turned), under = (this.under = new Float32Array(nx * ny)), n = earlier.length, H = me.height;
+    // a point is material when no clamping has cut that deep there; along one column only one coordinate of each clamping changes
+    const views = earlier.map((e) => ({ g: e.grid, half: e.height / 2, map: placed(e.up, e.turned).map(([axis, sign]) => { const k = mine.findIndex((m) => m[0] === axis); return [k, sign * mine[k][1]]; }) })), q = [0, 0, 0];
+    const solid = (z) => { q[2] = z + H / 2; for (let e = 0; e < n; e++) { const { g, half, map: [a, b, d] } = views[e], i = Math.round((q[a[0]] * a[1] - g.x0) / g.cell), j = Math.round((q[b[0]] * b[1] - g.y0) / g.cell); if (i < 0 || j < 0 || i >= g.nx || j >= g.ny || q[d[0]] * d[1] - half > g.h[j * g.nx + i] - 1e-3) return false; } return true; };
+    const edge = (inside, outside) => { for (let k = 0; k < 6; k++) { const m = (inside + outside) / 2; if (solid(m)) inside = m; else outside = m; } return inside; };
+    for (let j = 0, k = 0; j < ny; j++) for (let i = 0; i < nx; i++, k++) {
+      q[0] = this.x0 + i * c; q[1] = this.y0 + j * c; let z = top; while (z > bottom && !solid(z)) z -= c; if (z <= bottom) { h[k] = bottom; under[k] = bottom; continue; } h[k] = edge(z, Math.min(top, z + c)); let u = bottom; while (u < z && !solid(u)) u += c; under[k] = u <= bottom ? bottom : edge(Math.min(u, z), u - c);
+    }
+    // the grids of two clampings do not meet exactly: what is about a cell thick there is not material, and what seems to be missing from the part is still there (each clamping is compared with the part by itself)
+    const near = 1.6 * Math.max(c, ...earlier.map((e) => e.grid.cell)), more = new Uint8Array(nx * ny), core = new Uint8Array(nx * ny); for (let k = 0; k < h.length; k++) more[k] = h[k] > Math.max(target[k], bottom) + near ? 1 : 0;
+    for (let j = 1; j < ny - 1; j++) for (let i = 1, k = j * nx + 1; i < nx - 1; i++, k++) core[k] = more[k] & more[k - 1] & more[k + 1] & more[k - nx] & more[k + nx] & more[k - nx - 1] & more[k - nx + 1] & more[k + nx - 1] & more[k + nx + 1];
+    for (let j = 0, k = 0; j < ny; j++) for (let i = 0; i < nx; i++, k++) { let real = false; if (more[k]) for (let b = -1; b <= 1 && !real; b++) for (let a = -1; a <= 1; a++) if (core[k + b * nx + a]) { real = true; break; } if (!real || h[k] < target[k]) h[k] = Math.max(target[k], bottom); if (h[k] > 0 && h[k] < near) h[k] = 0; if (h[k] <= bottom + 1e-3) h[k] = bottom; if (under[k] >= h[k] || (target[k] > bottom && under[k] > target[k] - c)) under[k] = bottom; /* a leftover above the part: below it comes the part, not air */ mark.set([128, 128, 255, 0], k * 4); }
+    this.given = { h: h.slice(), mark: mark.slice() }; this.removed = 0;
+  }
+  /** The same workpiece as worked out before by takeOver(): what is left (h) and its underside, one Float32 per point each. */
+  give(buffer) {
+    const n = this.h.length; if (buffer.byteLength !== 8 * n) throw new Error('앞 가공의 모양이 맞지 않습니다'); const mark = new Uint8Array(4 * n); for (let k = 0; k < n; k++) mark.set([128, 128, 255, 0], 4 * k);
+    this.under = new Float32Array(buffer, 4 * n, n); this.given = { h: new Float32Array(buffer, 0, n), mark }; this.h.set(this.given.h); this.mark.set(mark); this.removed = 0;
   }
   /** Moves the tool tip in a straight line; returns the removed volume in mm3. rapid = the spindle should be in air. */
   cut(tool, a, b) {

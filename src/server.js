@@ -84,7 +84,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     state.current = rev; state.approved = null; if (spec.solids) prepare(rev); // any change needs a new approval
     return rev;
   }
-  /** A part that is only known by its shape (a STEP file, a hollow part) has its paths worked out beside the server as soon as it is there: that takes up to a minute or so. */
+  /** A part that is only known by its shape (a STEP file, a hollow part) has its paths worked out beside the server as soon as it is there: that takes up to two minutes. */
   const pathsOf = (r) => planner.plan(revDir(r.rev), r.spec, r.report.holes ?? [], r.rev), prepare = (rev) => { pathsOf(state.revisions.find((r) => r.rev === rev)).catch((e) => console.error('paths:', e.message)); };
   const program = (r, side = 1) => makeProgram(r.spec, { number: r.rev, side });
   async function example(which = 'milling-7') {
@@ -118,9 +118,10 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     const shown = state.revisions.find((r) => r.rev === state.current);
     if (!shown) { reply = '아직 볼 도면이 없습니다. 만들 부품을 먼저 말해 주세요.'; say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
     look = { seq: look.seq + 1, command };
-    if (['simulate', 'gcode', 'turn_over'].includes(command)) {
-      const side = command === 'turn_over' ? 2 : 1; let p, r; if (!shown.spec.solids) { p = program(shown, side); const q = readProgram(p.gcode); r = { lines: q.lines.length - 1, seconds: q.seconds }; } else if (planner.planned(revDir(shown.rev)) === 'ready') r = p = await planner.program(revDir(shown.rev), side); else prepare(shown.rev);
-      reply = !p ? '부품 모양에서 공구가 지나갈 길을 계산하는 중입니다. 큰 부품은 1분쯤 걸립니다. 끝나면 가공이 바로 시작됩니다.' : `${command === 'turn_over' ? '부품을 뒤집어 바닥을 깎습니다.' : '가상 가공을 시작합니다.'} G코드 ${r.lines}줄, 공구 ${p.tools.length}개, 기계 시간으로 약 ${spell(r.seconds)}입니다.${p.rest ? ` ${p.rest}는 이 두 번의 가공으로 깎지 못하고 남습니다.` : ''}`;
+    if (['simulate', 'gcode', 'turn_over'].includes(command) || command.startsWith('setup_')) {
+      const side = command === 'turn_over' ? 2 : +(/^setup_(\d)$/.exec(command)?.[1] ?? 1); let p, r; const none = () => { reply = '이 부품은 ' + (side === 3 ? '옆면 가공이 없습니다. 1차와 2차로 끝납니다.' : side + '차 가공이 없습니다.'); say('claude', reply, 'question'); look = { seq: look.seq + 1, command: null }; return { ok: true, action: 'question', reply }; };
+      if (side > 2 && !shown.spec.solids) return none(); if (!shown.spec.solids) { p = program(shown, side); const q = readProgram(p.gcode); r = { lines: q.lines.length - 1, seconds: q.seconds }; } else if (planner.planned(revDir(shown.rev)) === 'ready') { if (side > 2 && !planner.has(revDir(shown.rev), side)) return none(); r = p = await planner.program(revDir(shown.rev), side); } else prepare(shown.rev);
+      reply = !p ? '부품 모양에서 공구가 지나갈 길을 계산하는 중입니다. 큰 부품은 1~2분 걸립니다. 끝나면 가공이 바로 시작됩니다.' : `${side > 2 ? `부품을 세워 물리고 옆면을 깎습니다. ${side}차 가공입니다.` : side === 2 ? '부품을 뒤집어 바닥을 깎습니다.' : `가상 가공을 시작합니다.${p.sides?.length > 2 ? ` 모두 ${p.sides.length}번 물려 깎습니다. 1차는` : ''}`} G코드 ${r.lines}줄, 공구 ${p.tools.length}개, 기계 시간으로 약 ${spell(r.seconds)}입니다.${p.rest ? ` ${p.rest}는 모두 끝내도 깎지 못하고 남습니다.` : ''}`;
     }
     say('claude', reply, 'view'); return { ok: true, action: 'view', reply };
   }
@@ -281,10 +282,11 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
         return;
       }
       if (upload?.[2].startsWith('look')) return sendFile(res, path.join(mediaDir, upload[1], upload[2]));
-      const wanted = /^\/(?:api\/program\/(\d{1,6})|parts\/(\d{1,6})\/program)(-2)?(\.nc)?$/.exec(pathname);
-      if (wanted && !wanted[1] === !!wanted[4]) {
+      const wanted = /^\/(?:api\/program\/(\d{1,6})|parts\/(\d{1,6})\/program)(?:-([2-6]))?(\/stock|\.nc)?$/.exec(pathname);
+      if (wanted && (wanted[1] ? wanted[4] !== '.nc' : wanted[4] === '.nc')) {
         const r = state.revisions.find((v) => v.rev === Number(wanted[1] ?? wanted[2])); if (!r) return json(res, 404, { error: '없는 도면입니다' });
-        const side = wanted[3] ? 2 : 1; if (r.spec.solids) { try { await pathsOf(r); } catch (e) { return json(res, 409, { error: e.message }); } if (wanted[1]) { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-encoding': 'gzip', 'cache-control': 'no-store' }); return res.end(await planner.packed(revDir(r.rev), side)); } }
+        const side = Number(wanted[3] ?? 1), left = wanted[4] === '/stock', none = () => json(res, 404, { error: '이 부품에는 없는 가공입니다' }); if (!r.spec.solids && (side > 2 || left)) return none();
+        if (r.spec.solids) { try { await pathsOf(r); } catch (e) { return json(res, 409, { error: e.message }); } if (side > 2 ? !planner.has(revDir(r.rev), side) : left) return none(); if (wanted[1]) { res.writeHead(200, { 'content-type': left ? 'application/octet-stream' : 'application/json; charset=utf-8', 'content-encoding': 'gzip', 'cache-control': 'no-store' }); return res.end(await planner[left ? 'given' : 'packed'](revDir(r.rev), side)); } }
         const p = r.spec.solids ? await planner.program(revDir(r.rev), side) : program(r, side); if (wanted[1]) return json(res, 200, p);
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(p.gcode.replace(/\n/g, '\r\n'));
       }

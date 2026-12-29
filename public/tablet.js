@@ -61,7 +61,7 @@ function spin(on) {
 function look(command) {
   if (command.startsWith('sound_')) { if (command === 'sound_up' || command === 'sound_down') new MachineSound().change(command === 'sound_up' ? 1 : -1); return; } // heard the next time the machine runs
   if (command === 'learn' || command === 'notes') return location.assign(`/${command}`);
-  if (command === 'turn_over') return location.assign('/machine#2');
+  if (command === 'turn_over' || command.startsWith('setup_')) return location.assign(`/machine#${command === 'turn_over' ? 2 : command.at(-1)}`);
   if (['simulate', 'gcode', 'resume', 'restart', 'finish'].includes(command)) return location.assign('/machine');
   if (command === 'drawing') { spin(false); return mode(true); }
   mode(false);
