@@ -29,7 +29,7 @@ test('a photo is stored, looked at once, and passed on with an instruction about
   assert.deepEqual(looks, [[1, 'photo']]);
   assert.equal(await readFile(path.join(a.dataDir, 'media/img-1/original.jpg'), 'utf8'), 'whole'); assert.equal(await (await fetch(`${a.base}/api/media/img-1/look-1.jpg`)).text(), 'small');
   await a.post('/api/command', { text: '이 도면대로 만들어 줘' }); await a.post('/api/command', { text: '두께 10' }); act = 'refuse'; await a.post('/api/command', { text: '7이요' }); await a.post('/api/command', { text: '두께 10' });
-  assert.deepEqual(heard.map((h) => h[1]), [1, 1, 1, 1, 0]); // the first two are the readings ahead, which also answer "이 도면대로 만들어 줘"; the answer to a question about the photo gets the picture too
+  assert.deepEqual(heard.map((h) => h[1]), [1, 1, 1, 1, 1, 1, 0]); // two readings for every step until two agree; the first two are the readings ahead, which also answer "이 도면대로 만들어 줘"; the answer to a question about the photo gets the picture too
   assert.equal(heard[0][0], '도면입니다');
 });
 const send = async (a, id) => { await a.put(`/api/media/${id}/look-1.jpg`, 'x'); await a.put(`/api/media/${id}/original.jpg`, 'x'); await a.post('/api/media', { id, kind: 'photo', at: now() }); };
@@ -45,7 +45,18 @@ test('when two readings of a drawing disagree, nothing is made and the operator 
   const a = await start(t, async () => note, async (text, _c, _r, photo) => { heard.push([text, photo?.files.length, photo?.earlier?.readings?.length, photo?.note.details.length]); return { action: 'design', view: 'none', reply: '판입니다', spec: n++ === 1 ? other : plate, working: '' }; });
   await send(a, 'd1'); const s = await a.settled(); assert.match(s.log.at(-1).text, /포켓 위치: 한가운데 또는 가운데에서 위로 8\. 도면을 보고 맞는 치수를 말씀해 주시겠어요\?$/); assert.deepEqual(heard.map((h) => h[3]), [1, 0]); // the second reader does not see the first notes
   const made = await (await a.post('/api/command', { text: '이 도면 만들어 줘' })).json(); assert.equal(made.action, 'question'); assert.equal((await a.state()).revisions.length, 0); assert.equal(heard.length, 2);
-  assert.equal((await (await a.post('/api/command', { text: '한가운데가 맞아' })).json()).action, 'design'); assert.deepEqual(heard[2].slice(0, 3), ['한가운데가 맞아', 1, 2]); // the answer goes on with the picture and both readings
+  assert.equal((await (await a.post('/api/command', { text: '한가운데가 맞아' })).json()).action, 'design'); assert.deepEqual(heard.slice(2).map((h) => h.slice(0, 3)), [['한가운데가 맞아', 1, 2], ['한가운데가 맞아', 1, 2]]); // the answer goes on with the picture and both readings, again twice
+});
+test('an answer that is understood in two ways is asked about again, and what was said is not forgotten', async (t) => {
+  const other = structuredClone(plate), heard = [], reply = []; other.base.height = 12; const q = { action: 'question', view: 'none', reply: '두께가 얼마인가요?', spec: null }, d = (spec) => ({ action: 'design', view: 'none', reply: '판입니다', spec, working: '비밀' });
+  const a = await start(t, async () => note, async (text, _c, _r, photo) => { heard.push([text, photo?.earlier?.told, photo?.earlier?.working]); return reply.shift(); }), tell = async (text, ...r) => { reply.push(...r); return (await a.post('/api/command', { text })).json(); };
+  reply.push({ ...q, working: '비밀' }, q); await send(a, 'd1'); await a.settled();
+  assert.match((await tell('열다섯이나 열둘', d(plate), d(other))).reply, /전체 두께: 15 또는 12/); assert.equal((await a.state()).revisions.length, 0); assert.deepEqual(heard.slice(2).map((h) => h[2]), ['비밀', undefined]); // one reader does not see the earlier reasoning
+  assert.equal((await tell('열다섯', d(plate), d(plate))).action, 'design'); assert.deepEqual(heard[4].slice(0, 2), ['열다섯', ['열다섯이나 열둘']]);
+  assert.equal((await tell('이 도면 만들어 줘', d(plate), d(plate))).action, 'design'); assert.deepEqual(heard[6][1], ['열다섯이나 열둘', '열다섯']); // read again with both answers
+  assert.equal((await tell('이 도면 만들어 줘')).action, 'design'); assert.equal(heard.length, 8); // now the reading is settled
+  reply.push(q, q); await send(a, 'd2'); await a.settled(); assert.equal((await tell('됐어, 위에서 보여 줘', { action: 'view', view: 'top', reply: '위', spec: null }, q)).action, 'view'); // another wish is not held up by the question
+  reply.push(q, q); await send(a, 'd3'); await a.settled(); assert.match((await tell('이 도면대로 두께 15로', { ...d(plate), spec: null }, { ...d(plate), spec: null })).reply, /읽지 못했습니다/); // nothing usable: said, not guessed
 });
 test('a request during the reading waits for it; a failed reading or another kind of photo changes nothing', async (t) => {
   let waiting = [], calls = 0, kind = 'drawing'; const design = { action: 'design', view: 'none', reply: '판입니다', spec: plate };

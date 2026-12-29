@@ -2,7 +2,7 @@ import { difference } from './learn/grade.js';
 import { validateSpec } from './spec.js';
 
 // A clear drawing is still misread now and then, and never in a way the reader notices. Two independent readings seldom slip in the same place.
-const NEAR = 0.05, mm = (v) => `${Number(v.toFixed(2))}`;
+const NEAR = 0.05, OUTLINE = '윤곽 포켓의 모양이나 깊이', mm = (v) => `${Number(v.toFixed(2))}`;
 const place = ({ x, y }) => { const w = [Math.abs(x) > NEAR && `${x > 0 ? '오른쪽' : '왼쪽'}으로 ${mm(Math.abs(x))}`, Math.abs(y) > NEAR && `${y > 0 ? '위' : '아래'}로 ${mm(Math.abs(y))}`].filter(Boolean); return w.length ? `가운데에서 ${w.join(', ')}` : '한가운데'; };
 const depth = (h, H) => (!h.depth || h.depth >= H ? '관통' : mm(h.depth));
 /** Every feature of a with the nearest one of b that is still free. */
@@ -33,20 +33,26 @@ export function differences(a, b) {
     const bore = (h) => (h.cbore_diameter ? `지름 ${mm(h.cbore_diameter)} 깊이 ${mm(h.cbore_depth)}` : '없음');
     put('구멍 지름', mm(p.diameter), mm(q.diameter)); put('구멍 깊이', depth(p, A.height), depth(q, B.height)); put('자리파기', bore(p), bore(q));
   }
-  if (!out.length && a.cavities.length) { const share = difference(a, b).share; if (share > 0.01) put('윤곽 포켓의 모양이나 깊이', '첫 번째', '두 번째'); }
+  if (!out.length && a.cavities.length) { const share = difference(a, b).share; if (share > 0.01) put(OUTLINE, '첫 번째', '두 번째'); }
   return out;
 }
 
-const good = (r) => r && (r.action === 'question' || (r.action === 'design' && !validateSpec(r.spec).length)) ? r : null;
+const good = (r) => r && (r.action !== 'design' || !validateSpec(r.spec).length) ? r : null;
 const keep = ({ action, view, reply, spec, working }) => ({ action, view, reply, spec, working });
-/** Reads a photographed drawing twice, at the same time and without knowledge of each other. The answer is a part only when both agree; null when nothing could be read. */
-export async function readTwice(interpret, { note, files }, lessons) {
-  const ask = (n) => interpret('이 도면대로 만들어 줘', null, [], { note: n, files }, lessons).then(good, (e) => { console.error('reading:', e.message); return null; });
-  const [a, b] = await Promise.all([ask(note), ask({ ...note, details: [], unclear: [] })]); // the notes of the first look can mislead: one reader does not get them
+const plain = ({ working, readings, ...r }) => ({ ...r, ...(readings && { readings: readings.map(plain) }) }); // an earlier reading without its reasoning
+/** Reads a photographed drawing twice, at the same time and without knowledge of each other. The answer is a part only when both agree; null when nothing could be read.
+ *  The words are the plain request, or what the operator answered to a question about the drawing. */
+export async function readTwice(interpret, { note, files, earlier }, lessons, { text = '이 도면대로 만들어 줘', current = null, recent = [] } = {}) {
+  const ask = (n, e) => interpret(text, current, recent, { note: n, files, ...(e && { earlier: e }) }, lessons).then(good, (err) => { console.error('reading:', err.message); return null; });
+  // What the first look noted and how an earlier reading reasoned can mislead: one reader does not get to see it.
+  const [a, b] = await Promise.all([ask(note, earlier), ask({ ...note, details: [], unclear: [] }, earlier && plain(earlier))]);
+  const other = [a, b].find((r) => r && !['design', 'question'].includes(r.action)); if (other) return keep(other); // not about making it after all
   if (!a && !b) return null;
   if (!a || !b) { const r = keep(a ?? b); return r.action === 'design' ? { ...r, reply: `${r.reply} 한 번만 읽은 결과이니 치수를 꼭 확인해 주세요.` } : r; }
   if (a.action === 'question' || b.action === 'question') return { ...keep(a.action === 'question' ? a : b), readings: [keep(a), keep(b)] }; // one of them misses something
   const found = differences(a.spec, b.spec); if (!found.length) return { ...keep(a), agreed: true };
-  const shown = found.slice(0, 3).map((d) => (d.first === '첫 번째' ? `${d.what}이 서로 다릅니다` : `${d.what}: ${d.first} 또는 ${d.second}`)).join('. ');
-  return { action: 'question', view: 'none', spec: null, reply: `도면을 두 번 읽었는데 결과가 다릅니다. ${shown}${found.length > 3 ? `. 이 밖에 ${found.length - 3}곳이 더 다릅니다` : ''}. 도면을 보고 맞는 치수를 말씀해 주시겠어요?`, readings: [keep(a), keep(b)] };
+  const readings = [keep(a), keep(b)];
+  if (found.every((d) => d.what === OUTLINE)) return { action: 'question', view: 'none', spec: null, reply: `도면을 두 번 읽었는데 ${OUTLINE}가 서로 다릅니다. 곡선은 잘못 읽기 쉬우니, 도면이 화면에 꽉 차게 가까이에서 다시 찍어 주시겠어요?`, readings }; // nobody can say a whole outline
+  const shown = found.slice(0, 3).map((d) => (d.first === '첫 번째' ? `${d.what}가 서로 다릅니다` : `${d.what}: ${d.first} 또는 ${d.second}`)).join('. ');
+  return { action: 'question', view: 'none', spec: null, reply: `도면을 두 번 읽었는데 결과가 다릅니다. ${shown}${found.length > 3 ? `. 이 밖에 ${found.length - 3}곳이 더 다릅니다` : ''}. 도면을 보고 맞는 치수를 말씀해 주시겠어요?`, readings };
 }

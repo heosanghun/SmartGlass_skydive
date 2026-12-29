@@ -84,8 +84,13 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       const photo = fresh ? { note: last.note, files: photoAsked || ABOUT_PHOTO.test(text) ? await lookFiles(mediaDir, last.id) : [] } : null;
       const only = Boolean(photo?.files.length) && onlyMake(text); if (only && reading.has(last.id)) { busy = '도면의 치수를 읽는 중'; publish(); await reading.get(last.id); }
       if (photo?.files.length) photo.earlier = await earlierOf(last.id);
-      if (only && !photo.earlier) { busy = '도면의 치수를 두 번 읽는 중'; publish(); photo.earlier = await readTwice(interpret, photo, learner?.lessons() ?? []); if (photo.earlier) await writeFile(earlierPath(last.id), JSON.stringify(photo.earlier)); }
-      const answer = only && photo.earlier ? photo.earlier : await interpret(text, current, recent, photo, learner?.lessons() ?? []); photoAsked = Boolean(photo?.files.length) && answer.action === 'question';
+      const before = photo?.earlier; let answer = only && (before?.agreed || !before?.told) ? before : null; // told: answers given after the last reading, which it does not contain yet
+      if (!answer && photo?.files.length && last.note.kind === 'drawing' && !before?.agreed) { // until two readings have agreed, no part is made from one alone
+        busy = '도면의 치수를 두 번 읽는 중'; publish(); answer = await readTwice(interpret, photo, learner?.lessons() ?? [], only ? {} : { text, current, recent }); if (!answer) throw new Error('도면을 읽지 못했습니다. 도면이 화면에 꽉 차게 가까이에서 다시 찍어 주세요.');
+        const told = [...(before?.told ?? []), ...(photoAsked && !only ? [text] : [])], made = answer.action === 'design' || answer.action === 'question';
+        if (made && (only || (before && photoAsked))) await writeFile(earlierPath(last.id), JSON.stringify({ ...(only || answer.action === 'question' ? answer : before), ...(told.length && { told }) })); // a part made from an answer may hold other wishes too: it does not become the reading of the drawing
+      }
+      answer ??= await interpret(text, current, recent, photo, learner?.lessons() ?? []); photoAsked = Boolean(photo?.files.length) && answer.action === 'question';
       if (answer.action === 'view' && answer.view === 'example') return await example();
       if (answer.action === 'view' && VIEWS.includes(answer.view)) {
         if (!current) { const reply = '아직 볼 도면이 없습니다. 만들 부품을 먼저 말해 주세요.'; say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }

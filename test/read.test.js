@@ -18,5 +18,6 @@ test('every kind of difference is found and named', () => {
 test('a missing size found by one reader is asked about; two failures leave nothing', async () => {
   let n = 0; const photo = { note: { details: [], unclear: [] }, files: ['x'] }, design = { action: 'design', view: 'none', reply: '판', spec: plate }, question = { action: 'question', view: 'none', reply: '두께가 얼마인가요?', spec: null };
   assert.equal((await readTwice(async () => (n++ ? question : design), photo, [])).reply, '두께가 얼마인가요?');
+  const round = (y) => ({ ...design, spec: changed(plate, (s) => { s.pockets = []; s.cavities = [{ depth: 5, outline: [[-20, -12], [20, -12], [20, y]].map(([x, v]) => ({ x, y: v, bulge: 0 })), islands: [] }]; }) }); n = 0; assert.match((await readTwice(async () => round(n++ ? 16 : 12), photo, [])).reply, /깊이가 서로 다릅니다.*다시 찍어 주시겠어요\?$/);
   assert.equal(await readTwice(async () => { throw new Error('끊김'); }, photo, []), null); assert.equal(await readTwice(async () => ({ ...design, spec: changed(plate, (s) => { s.base.height = 0; }) }), photo, []), null);
 });
