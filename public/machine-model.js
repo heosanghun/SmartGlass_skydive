@@ -45,21 +45,21 @@ export function makeTool(t) {
 export function makeMachine(job) {
   const { stock, height: H } = job, k = Math.max(1, Math.max(stock.length, stock.width) / 260), root = new THREE.Group(), table = new THREE.Group(), head = new THREE.Group(), fixed = new THREE.Group();
   root.add(table, head, fixed);
-  const jawTop = -(H + 1.5), seat = stock.bottom, viseH = 62, top = seat - viseH;
+  const held = job.vise ?? stock, jawTop = job.vise?.top ?? -(H + 1.5), seat = stock.bottom, viseH = 62, top = seat - viseH;
   // table with T-slots
   const tw = 760 * k, td = 410 * k; table.add(box(tw, td, 46, MAT.iron, 0, 0, top - 23));
   for (let i = -2; i <= 2; i++) table.add(box(tw + 0.5, 15, 1, MAT.rubber, 0, i * 76 * k, top + 0.1), box(tw + 0.6, 26, 12, MAT.rubber, 0, i * 76 * k, top - 24));
   table.add(box(tw * 0.96, 190 * k, 80, MAT.paint, 0, 0, top - 86));
   if (stock.shape === 'box') {
-    const jw = Math.max(110, stock.length * 0.92), yd = stock.width / 2, len = stock.width + 170;
+    const jw = Math.max(110, held.length * 0.92), yd = held.width / 2, len = stock.width + 170;
     table.add(box(jw + 24, len, 40, MAT.dark, 0, -14, top + 20), box(jw - 26, len - 24, viseH - 41, MAT.iron, 0, -12, top + 40 + (viseH - 41) / 2));
     const jaw = (s) => { const h = jawTop - top - 42; table.add(box(jw, 40, h, MAT.iron, 0, s * (yd + 8 + 20), top + 42 + h / 2), box(jw, 8, h - 6, MAT.steel, 0, s * (yd + 4), top + 45 + h / 2)); for (const x of [-0.3, 0.3]) { const b = cyl(5, 5, 1.5, MAT.black); b.position.set(x * jw, s * (yd + 28), jawTop + 0.4); table.add(b); } };
     jaw(1); jaw(-1);
     const screw = cyl(11, 11, 62, MAT.steel); screw.rotation.x = Math.PI / 2; screw.position.set(0, -len / 2 - 32, top + 24); table.add(screw);
     for (const x of [-1, 1]) for (const y of [-1, 1]) table.add(box(34, 20, 12, MAT.steel, x * (jw / 2 + 22), y * (len / 2 - 38) - 14, top + 6));
-    if (stock.width > 24) for (const s of [-1, 1]) table.add(box(stock.length * 0.94, 6, 14, MAT.steel, 0, s * (yd - 7), seat - 7));
+    if (held.width > 24) for (const s of [-1, 1]) table.add(box(held.length * 0.94, 6, 14, MAT.steel, 0, s * (yd - 7), seat - 7));
   } else {
-    const r = stock.length / 2; table.add(cyl(r + 58, r + 58, viseH - 6, MAT.iron, top)); table.add(cyl(r + 52, r + 52, 3, MAT.steel, top + viseH - 6));
+    const r = held.length / 2; table.add(cyl(r + 58, r + 58, viseH - 6, MAT.iron, top)); table.add(cyl(r + 52, r + 52, 3, MAT.steel, top + viseH - 6));
     for (let i = 0; i < 3; i++) { const j = new THREE.Group(); j.rotation.z = (i / 3) * 2 * Math.PI + Math.PI / 2; const h = jawTop - (seat - 4); j.add(box(46, 24, h, MAT.steel, r + 23, 0, seat - 4 + h / 2), box(24, 24, 8, MAT.dark, r + 38, 0, jawTop - 3)); table.add(j); }
   }
   for (const o of table.children) { o.position.x += stock.cx ?? 0; o.position.y += stock.cy ?? 0; } // the part sits in the middle of the table wherever the program zero is

@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
     private void tell(int id, String type, String value) { web.evaluateJavascript("window.skydiveEvent?.(" + id + "," + JSONObject.quote(type) + "," + JSONObject.quote(value) + ")", null); }
     private void spoken() { ears.mute(false); tell(0, "spoken", ""); }
     private void download(String url) {
-        String name = "part-" + url.replaceAll("\\D+(\\d+)/program\\.nc$", "$1").replaceAll("\\D", "") + ".nc", said = "내려받지 못했습니다";
+        String name = "part-" + url.replaceAll("^.*/parts/(\\d+)/program(-2)?\\.nc$", "$1$2") + ".nc", said = "내려받지 못했습니다";
         try {
             ContentValues v = new ContentValues(); v.put(MediaStore.Downloads.DISPLAY_NAME, name); v.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
             Uri to = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);

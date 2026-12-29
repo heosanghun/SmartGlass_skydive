@@ -5,7 +5,7 @@
 <iframe id="screen" src="/" title="도면과 가공 화면"></iframe>
 <footer>
   <button id="photo" hidden aria-label="글라스 사진 크게 보기"><img id="thumb" alt=""></button>
-  <div class="words"><div class="now"><p id="mode" role="status" hidden></p><p id="mic"></p></div><p id="heard" aria-live="polite"></p><p id="answer" aria-live="polite">만들 부품을 말해 주세요.</p></div>
+  <div class="words"><div class="now"><p id="mode" role="status" hidden></p><p id="mic"></p><meter id="level" min="0" max="100" value="0" aria-label="마이크에 들리는 소리" hidden></meter></div><p id="heard" aria-live="polite"></p><p id="answer" aria-live="polite">만들 부품을 말해 주세요.</p></div>
   <div class="keys"><button id="sound" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="/icons.svg#sound"/></svg><span></span></button><button id="free" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="/icons.svg#name"/></svg><span></span></button>
     <button id="always" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="/icons.svg#ear"/></svg><span></span></button><button id="talk" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="/icons.svg#mic"/></svg><span></span></button></div>
   <form id="form" hidden><input id="text"></form>

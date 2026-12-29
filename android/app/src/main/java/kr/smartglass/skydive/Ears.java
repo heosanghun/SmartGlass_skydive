@@ -31,8 +31,8 @@ final class Ears {
     interface Events { void on(int id, String type, String value); }
     static final String TAG = "Skydive";
     private static final int RATE = 16000, CHUNK = 3200; // 0.1 s of 16-bit mono
-    private static final int KEEP = 15; // chunks kept between sessions
-    private static final long IDLE_MS = 15_000;
+    private static final int KEEP = 30; // chunks kept between sessions
+    private static final long IDLE_MS = 15_000, ANSWER_MS = 3_000; // ANSWER_MS: how long the recogniser may think after the sentence has ended
     private static final byte[] END = new byte[0];
 
     private final Context context;
@@ -43,6 +43,7 @@ final class Ears {
     private volatile LinkedBlockingQueue<byte[]> feed; // audio for the session now running
     private volatile Thread reader;
     private volatile boolean muted; // while the app itself is speaking
+    private volatile int loudest; // of the session now running, for the log
     private SpeechRecognizer recognizer;
     private int session = 0;
     private boolean glasses, wanted;
@@ -79,7 +80,7 @@ final class Ears {
 
     @SuppressWarnings("MissingPermission")
     private void read(boolean viaGlasses) {
-        Thread me = Thread.currentThread(); AudioRecord in = null; long lastSound = SystemClock.elapsedRealtime(); boolean reported = false;
+        Thread me = Thread.currentThread(); AudioRecord in = null; long lastSound = SystemClock.elapsedRealtime(); boolean reported = false; int shown = 0, count = 0;
         try {
             int size = Math.max(AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), CHUNK * 10);
             in = new AudioRecord(viaGlasses ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
@@ -92,6 +93,8 @@ final class Ears {
                 long now = SystemClock.elapsedRealtime(); if (peak > 0) lastSound = now;
                 if (!reported && peak > 0) { reported = true; AudioDeviceInfo r = in.getRoutedDevice(); Log.i(TAG, "hearing through " + (r == null ? "?" : r.getProductName() + " type " + r.getType())); }
                 if (now - lastSound > 6000) throw new IllegalStateException("only silence"); // the Bluetooth link opened but carries nothing
+                shown = Math.max(shown, peak); loudest = Math.max(loudest, peak);
+                if (++count % 3 == 0) { int level = muted ? 0 : level(shown); shown = 0; main.post(() -> { if (reader == me) events.on(0, "level", String.valueOf(level)); }); }
                 if (muted) continue;
                 LinkedBlockingQueue<byte[]> f = feed; if (f != null) { f.offer(b); continue; }
                 synchronized (kept) { kept.add(b); while (kept.size() > KEEP) kept.poll(); }
@@ -102,10 +105,13 @@ final class Ears {
         } finally { if (in != null) { try { in.stop(); } catch (IllegalStateException ignored) { } in.release(); } }
     }
 
+    /** Loudness 0 to 100: silence of a quiet room (-54 dB) to a voice close by (-6 dB). */
+    private static int level(int peak) { return (int) Math.max(0, Math.min(100, (20 * Math.log10(Math.max(1, peak) / 32768.0) + 54) / 48 * 100)); }
+
     void listen(int id) { listen(id, null); }
     /** test: 16 kHz mono PCM used in place of the microphone (debug builds only). */
     void listen(int id, byte[] test) {
-        cancel(); session = id; wanted = true; main.removeCallbacks(idle);
+        cancel(); session = id; wanted = true; loudest = 0; main.removeCallbacks(idle);
         final LinkedBlockingQueue<byte[]> f = new LinkedBlockingQueue<>();
         if (test == null) { open(); synchronized (kept) { f.addAll(kept); kept.clear(); feed = f; } }
         else new Thread(() -> { // at the pace of speech: the recogniser often refuses a recording that arrives all at once
@@ -135,7 +141,7 @@ final class Ears {
     private void fail(int id, String error) { if (id != session) return; cancel(); events.on(id, "error", error); events.on(id, "end", ""); }
 
     private final class Listener implements RecognitionListener {
-        private final int id; private final LinkedBlockingQueue<byte[]> mine; private final ParcelFileDescriptor source;
+        private final int id; private final LinkedBlockingQueue<byte[]> mine; private final ParcelFileDescriptor source; private String last = "";
         Listener(int id, LinkedBlockingQueue<byte[]> mine, ParcelFileDescriptor source) { this.id = id; this.mine = mine; this.source = source; }
         private boolean live() { return id == session && recognizer != null; }
         private String best(Bundle b) { ArrayList<String> t = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION); return t == null || t.isEmpty() ? "" : t.get(0); }
@@ -144,12 +150,17 @@ final class Ears {
         @Override public void onBeginningOfSpeech() { if (live()) events.on(id, "speech", ""); }
         @Override public void onRmsChanged(float v) { }
         @Override public void onBufferReceived(byte[] b) { }
-        @Override public void onEndOfSpeech() { if (feed == mine) feed = null; } // from here on, keep audio for the next session
-        @Override public void onPartialResults(Bundle b) { String t = best(b); if (live() && !t.isEmpty()) events.on(id, "text", t); }
+        /** Without an end the recogniser waits for more sound and never answers. What follows is kept for the next session. */
+        @Override public void onEndOfSpeech() {
+            if (feed == mine) feed = null; mine.offer(END);
+            main.postDelayed(() -> { if (live()) { Log.i(TAG, "no answer from the recogniser"); finish(last); } }, ANSWER_MS);
+        }
+        private void finish(String t) { done(); if (!live()) return; Log.i(TAG, "heard " + t.length() + " letters, loudest " + level(loudest)); cancel(); if (!t.isEmpty()) events.on(id, "text", t); events.on(id, "end", ""); }
+        @Override public void onPartialResults(Bundle b) { String t = best(b); if (live() && !t.isEmpty()) { last = t; events.on(id, "text", t); } }
         @Override public void onEvent(int type, Bundle b) { }
-        @Override public void onResults(Bundle b) { done(); if (!live()) return; String t = best(b); cancel(); if (!t.isEmpty()) events.on(id, "text", t); events.on(id, "end", ""); }
+        @Override public void onResults(Bundle b) { String t = best(b); finish(t.isEmpty() ? last : t); }
         @Override public void onError(int e) {
-            done(); if (!live()) return; Log.i(TAG, "recogniser error " + e);
+            done(); if (!live()) return; Log.i(TAG, "recogniser error " + e + ", loudest " + level(loudest)); if (!last.isEmpty()) { finish(last); return; } // words were heard: use them
             fail(id, switch (e) { case SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no-speech"; case SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network"; case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "not-allowed"; default -> "error " + e; });
         }
     }

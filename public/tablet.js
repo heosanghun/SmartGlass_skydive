@@ -1,3 +1,4 @@
+import { MachineSound } from '/machine-sound.js';
 import * as THREE from 'three';
 import { OrbitControls } from '/three/examples/jsm/controls/OrbitControls.js';
 import { STLLoader } from '/three/examples/jsm/loaders/STLLoader.js';
@@ -58,6 +59,8 @@ function spin(on) {
   renderer.setAnimationLoop(on ? (() => { let last = performance.now(); return (t) => { controls.update(Math.max(0, t - last) / 1000); last = t; }; })() : null);
 }
 function look(command) {
+  if (command.startsWith('sound_')) { if (command === 'sound_up' || command === 'sound_down') new MachineSound().change(command === 'sound_up' ? 1 : -1); return; } // heard the next time the machine runs
+  if (command === 'turn_over') return location.assign('/machine#2');
   if (['simulate', 'gcode', 'resume', 'restart', 'finish'].includes(command)) return location.assign('/machine');
   if (command === 'drawing') { spin(false); return mode(true); }
   mode(false);

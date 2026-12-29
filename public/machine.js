@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from '/three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from '/three/examples/jsm/environments/RoomEnvironment.js';
 import { readProgram, toolTable, RAPID, CHANGE_S } from '/gcode.js';
-import { Stock, heightsFromStl, compare } from '/cutsim.js';
+import { Stock, heightsFromStl, compare, turnedDesign } from '/cutsim.js';
 import { makeMachine, makeTool, HOLDER } from '/machine-model.js';
 import { MachineSound } from '/machine-sound.js';
 import { live } from '/live.js';
@@ -24,7 +24,7 @@ const fill = new THREE.DirectionalLight(0xbfd8ff, 0.7); fill.position.set(400, -
 new ResizeObserver(() => { const { clientWidth: w, clientHeight: h } = $('view'); renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }).observe($('view'));
 const sound = new MachineSound();
 
-let job = null, prog = null, grid = null, m = null, tools = new Map(), meshes = new Map(), stockMesh = null, tex = null, design = null, look = null, revShown = 0;
+let job = null, prog = null, grid = null, m = null, tools = new Map(), meshes = new Map(), stockMesh = null, tex = null, design = null, look = null, revShown = 0, side = 1, named = '';
 let index = 0, time = 0, playing = false, speed = 10, cam = 'part', follow = 1, pos = { x: 0, y: 0, z: 150 }, tween = null, shownLine = -1, shownOp = -2, load = 0, finished = false, coolantOn = true;
 
 // ---------- workpiece: one vertex per grid cell, moved by the height texture on the GPU ----------
@@ -91,7 +91,7 @@ function throwChips(volume, tool) {
   }
 }
 function moveChips(dt) {
-  const [tw, td] = m.tableSize, { length: L, width: W, bottom } = job.stock, jaw = -(job.height + 1.5); let any = false;
+  const [tw, td] = m.tableSize, { length: L, width: W, bottom } = job.stock, jaw = job.vise?.top ?? -(job.height + 1.5); let any = false;
   chips.list.forEach((c, i) => {
     if (!c.on) return; any = true; c.v.z -= 2400 * dt; c.v.multiplyScalar(1 - 0.9 * dt); c.p.addScaledVector(c.v, dt); c.r.addScaledVector(c.w, dt);
     const x = c.p.x - (job.stock.cx ?? 0), y = c.p.y - (job.stock.cy ?? 0); let floor = Math.abs(x) < tw / 2 && Math.abs(y) < td / 2 ? m.tableTop : m.tableTop - 320, top = surface(c.p.x, c.p.y), wash = false;
@@ -144,13 +144,13 @@ function setSpeed(v) { speed = v; $('speed').textContent = `${v}배속`; }
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`, mm = (v) => (v < 0.005 ? '0.00' : v.toFixed(2));
 function finish() {
   if (finished) return; finished = true; playing = false; playLabel('다시 가공');
-  const box = $('result'), h = document.createElement('h2'), p = document.createElement('p'), q = document.createElement('p'); h.textContent = '가공 완료';
+  const box = $('result'), h = document.createElement('h2'), p = document.createElement('p'), q = document.createElement('p'); h.textContent = side === 2 ? '2차 가공 완료' : '1차 가공 완료';
   if (design) {
     const c = compare(grid, design, job.height, job.cones), ok = c.overcut < 0.05 && c.leftover < 0.05;
     p.className = ok ? 'good' : 'bad'; p.textContent = ok ? `원래 도면과 일치합니다. 더 깎인 곳 ${mm(c.overcut)}mm, 덜 깎인 곳 ${mm(c.leftover)}mm` : `원래 도면과 다른 곳이 ${(c.badShare * 100).toFixed(2)}% 있습니다. 더 깎인 깊이 최대 ${mm(c.overcut)}mm, 남은 높이 최대 ${mm(c.leftover)}mm`;
   } else p.textContent = '도면과 비교하지 못했습니다.';
   q.className = 'note'; q.textContent = `기계 시간으로 ${clock(prog.seconds)}, 공구 ${job.tools.length}개, 깎아낸 양 ${(grid.removed / 1000).toFixed(1)}cm³. 측정 간격 ${grid.cell.toFixed(2)}mm의 화면 계산값입니다.`;
-  box.replaceChildren(h, p, q); box.hidden = false; view('part'); controls.autoRotate = true;
+  box.replaceChildren(h, p, q); if (side === 1) { const b = document.createElement('button'); b.className = 'go'; b.textContent = '뒤집어서 바닥 깎기'; b.onclick = () => open(revShown, named, 2); box.append(b); } box.hidden = false; view('part'); controls.autoRotate = true;
 }
 
 // ---------- camera ----------
@@ -166,6 +166,8 @@ function view(name) {
 }
 const SIDES = { front: [0, -1, 0.12], back: [0, 1, 0.5], left: [-1, 0, 0.12], right: [1, 0, 0.12], top: [0, -0.01, 1], bottom: [0, -1, 0.1] };
 function command(c) {
+  if (c.startsWith('sound_')) { if (c === 'sound_up' || c === 'sound_down') sound.change(c === 'sound_up' ? 1 : -1); return void hear(c !== 'sound_off' && (c !== 'sound_down' || !!sound.on)); }
+  if (c === 'turn_over' || (c === 'simulate' && side === 2)) return void open(revShown, named, c === 'turn_over' ? 2 : 1);
   if (c === 'drawing') return location.assign('/#drawing'); if (c === 'model') return location.assign('/'); if (!job) return;
   if (c === 'simulate' || c === 'restart') { seek(0); setPlaying(true); } else if (c === 'gcode') { view('part'); if (!playing && !finished) setPlaying(true); } else if (c === 'pause') setPlaying(false); else if (c === 'resume') setPlaying(true);
   else if (c === 'stop') { controls.autoRotate = false; setPlaying(false); } else if (c === 'spin') controls.autoRotate = true;
@@ -220,31 +222,42 @@ function schedule(ops) {
   $('plan').replaceChildren(...spans.map((s) => s.el));
   $('ops').replaceChildren(...ops.map((o, i) => { const li = document.createElement('li'), t = document.createElement('span'); li.innerHTML = '<svg class="i" aria-hidden="true"><use href="/icons.svg#play"/></svg>'; t.textContent = clock(spans[i].to - spans[i].from); li.append(`T${o.tool} ${o.name}`, t); return li; }));
 }
-async function open(rev, name) {
-  revShown = rev; $('empty').hidden = false; $('empty').textContent = 'G코드를 만들고 기계를 준비하는 중';
+/** What the first side leaves, worked out without showing it. */
+async function firstSide(rev) {
+  const p = await fetch(`/api/program/${rev}`).then((r) => r.json()), { moves } = readProgram(p.gcode), t = toolTable(p.tools, moves), g = new Stock(p.stock); let rest = performance.now();
+  for (const v of moves) if (v.kind !== 'change' && v.tool) { g.cut(t.get(v.tool), { x: v.x0, y: v.y0, z: v.z0 }, { x: v.x1, y: v.y1, z: v.z1 }); if (performance.now() - rest > 40) { await new Promise((r) => setTimeout(r)); rest = performance.now(); } }
+  return g;
+}
+let turn = 0; // the latest request to open a program: an older one still loading gives up
+async function open(rev, name, which = 1) {
+  const mine = ++turn, first = which === 2 && side === 1 && finished && revShown === rev ? grid : null;
+  revShown = rev; named = name; playing = false; document.querySelectorAll('[data-side]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.side === which)); $('empty').hidden = false; $('empty').textContent = which === 2 ? '1차 가공을 마친 부품을 뒤집는 중' : 'G코드를 만들고 기계를 준비하는 중';
   try {
-    const res = await fetch(`/api/program/${rev}`), next = await res.json(); if (!res.ok) throw new Error(next.error);
-    const stl = await fetch(`/parts/${rev}/part.stl`).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null); if (revShown !== rev) return;
+    const res = await fetch(`/api/program/${rev}${which === 2 ? '-2' : ''}`), next = await res.json(); if (!res.ok) throw new Error(next.error);
+    const stl = await fetch(`/parts/${rev}/part.stl`).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null), done = which === 2 ? first ?? await firstSide(rev) : null; if (mine !== turn) return;
     if (m) { scene.remove(m.root); m.root.traverse((o) => { o.geometry?.dispose(); }); stockMesh.material.dispose(); tex.h.dispose(); tex.mark.dispose(); }
-    job = null; prog = readProgram(next.gcode); tools = toolTable(next.tools, prog.moves); grid = new Stock(next.stock); design = stl && heightsFromStl(stl, grid, next.height);
+    job = null; side = which; prog = readProgram(next.gcode); tools = toolTable(next.tools, prog.moves); grid = new Stock(next.stock); design = stl && heightsFromStl(stl, grid, next.height);
+    if (done) { grid.turnOver({ first: done, height: next.height }); design &&= turnedDesign(design, grid, next.height); }
     m = makeMachine(next); scene.add(m.root); meshes = new Map(next.tools.map((t) => { const g = makeTool(t); m.head.add(g); return [t.n, g]; })); job = next; makeStock(); makeParticles();
     index = 0; time = 0; finished = false; shownLine = -1; shownOp = -2; pos = { x: 0, y: 0, z: 150 }; $('result').hidden = true; $('empty').hidden = true; $('name').textContent = name;
     schedule(next.ops);
-    $('warnings').replaceChildren(...next.warnings.map((w) => { const li = document.createElement('li'); li.textContent = w; return li; })); $('warnhead').hidden = !next.warnings.length; $('warnhead').querySelector('span').textContent = `확인할 점 ${next.warnings.length}개`; $('download').href = `/parts/${rev}/program.nc`; $('download').download = `O${1000 + (rev % 9000)}.nc`;
+    $('warnings').replaceChildren(...next.warnings.map((w) => { const li = document.createElement('li'); li.textContent = w; return li; })); $('warnhead').hidden = !next.warnings.length; $('warnhead').querySelector('span').textContent = `확인할 점 ${next.warnings.length}개`; $('download').href = `/parts/${rev}/program${which === 2 ? '-2' : ''}.nc`; $('download').download = `${next.file}.nc`;
     setSpeed(SPEEDS.find((s) => prog.seconds / s < 75) ?? 50); view('part'); camera.position.copy(tween.b); controls.target.copy(tween.tb); tween = null; setPlaying(true);
-  } catch (e) { job = null; $('empty').hidden = false; $('empty').textContent = `가공 시뮬레이션을 준비하지 못했습니다. ${e.message}`; }
+  } catch (e) { if (mine !== turn) return; job = null; $('empty').hidden = false; $('empty').textContent = `가공 시뮬레이션을 준비하지 못했습니다. ${e.message}`; }
 }
 live((s) => {
   const r = s.revisions.find((x) => x.rev === s.current);
-  if (!r) { $('empty').hidden = false; $('empty').textContent = '가공할 도면이 없습니다. 도면 화면에서 부품을 먼저 만들어 주세요.'; } else if (r.rev !== revShown) open(r.rev, r.spec.name);
+  if (!r) { $('empty').hidden = false; $('empty').textContent = '가공할 도면이 없습니다. 도면 화면에서 부품을 먼저 만들어 주세요.'; } else if (r.rev !== revShown) open(r.rev, r.spec.name, revShown === 0 && location.hash === '#2' ? 2 : 1);
   else if (look !== null && s.look.seq !== look && s.look.command) command(s.look.command);
   look = s.look.seq;
 });
 $('play').onclick = () => job && setPlaying(!playing); $('restart').onclick = () => job && command('restart'); $('skip').onclick = () => job && seek(prog.seconds); $('faster').onclick = () => bump(1); $('slower').onclick = () => bump(-1);
 $('seek').oninput = () => { if (job) { setPlaying(false); const t = ($('seek').value / 1000) * prog.seconds; seek(t); if (!finished) playLabel('이어서'); } };
+document.querySelectorAll('[data-side]').forEach((b) => { b.onclick = () => job && open(revShown, named, +b.dataset.side); });
 document.querySelectorAll('[data-cam]').forEach((b) => { b.onclick = () => job && view(b.dataset.cam); });
 $('coolant').onclick = () => { coolantOn = !coolantOn; $('coolant').setAttribute('aria-pressed', coolantOn); };
-$('sound').onclick = async () => $('sound').setAttribute('aria-pressed', await sound.toggle());
+const hear = async (on) => $('sound').setAttribute('aria-pressed', await sound.toggle(on));
+$('sound').onclick = () => hear();
 controls.addEventListener('start', () => { tween = null; controls.autoRotate = false; });
 renderer.setAnimationLoop(frame);
-window.sim = { state: () => ({ ready: !!job, time, total: prog?.seconds, index, playing, finished, pos, speed, cells: grid && grid.nx * grid.ny, result: $('result').textContent }), seek: (t) => seek(t), view, info: renderer.info }; // for tests
+window.sim = { state: () => ({ ready: !!job, side, time, total: prog?.seconds, index, playing, finished, pos, speed, cells: grid && grid.nx * grid.ny, result: $('result').textContent }), seek: (t) => seek(t), view, info: renderer.info }; // for tests

@@ -10,6 +10,7 @@ import { makeProgram } from './cam.js';
 import { interpret as realInterpret } from './interpret.js';
 import { createLearner } from './learn/loop.js';
 import { examine as realExamine, hasOriginal, lookFiles, MEDIA_PATH, receive } from './media.js';
+import { quick } from './quick.js';
 import { readTwice } from './read.js';
 import { validateSpec, VIEWS } from './spec.js';
 
@@ -47,7 +48,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     state.current = rev; state.approved = null; // any change needs a new approval
     return rev;
   }
-  const program = (r) => makeProgram(r.spec, { number: r.rev });
+  const program = (r, side = 1) => makeProgram(r.spec, { number: r.rev, side });
   async function example() {
     try {
       const spec = JSON.parse(await readFile(path.join(ROOT, 'examples/milling-7.json'), 'utf8')), shown = state.revisions.find((r) => r.rev === state.current);
@@ -73,8 +74,18 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     })().catch(console.error));
   }
 
+  /** Moves the picture on every screen. The part and its approval stay as they are. */
+  function show(command, reply) {
+    const shown = state.revisions.find((r) => r.rev === state.current);
+    if (!shown) { reply = '아직 볼 도면이 없습니다. 만들 부품을 먼저 말해 주세요.'; say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
+    look = { seq: look.seq + 1, command };
+    if (['simulate', 'gcode', 'turn_over'].includes(command)) { const p = program(shown, command === 'turn_over' ? 2 : 1), r = readProgram(p.gcode); reply = `${command === 'turn_over' ? '부품을 뒤집어 바닥을 깎습니다.' : '가상 가공을 시작합니다.'} G코드 ${r.lines.length - 1}줄, 공구 ${p.tools.length}개, 기계 시간으로 약 ${Math.max(1, Math.round(r.seconds / 60))}분입니다.`; }
+    say('claude', reply, 'view'); return { ok: true, action: 'view', reply };
+  }
+
   let photoAsked = false; // the last answer was a question about the photo: the reply to it ("7이요") needs the picture too
   async function command(text) {
+    const plain = quick(text); if (plain) { say('operator', text); try { return show(plain.view, plain.reply); } catch (e) { say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message }; } finally { await finish(); } }
     if (looking.size && (onlyMake(text) || /사진|영상|찍은|찍었|촬영/.test(text))) { busy = '방금 찍은 사진을 먼저 보는 중'; publish(); await queue; } // otherwise the photo before it would be used
     const recent = state.log.slice(-4).map(({ who, text }) => ({ who, text })); // so a short answer to a question makes sense
     busy = '클로드가 지시를 해석하는 중'; say('operator', text); publish();
@@ -92,13 +103,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       }
       answer ??= await interpret(text, current, recent, photo, learner?.lessons() ?? []); photoAsked = Boolean(photo?.files.length) && answer.action === 'question';
       if (answer.action === 'view' && answer.view === 'example') return await example();
-      if (answer.action === 'view' && VIEWS.includes(answer.view)) {
-        if (!current) { const reply = '아직 볼 도면이 없습니다. 만들 부품을 먼저 말해 주세요.'; say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
-        look = { seq: look.seq + 1, command: answer.view };
-        let reply = answer.reply;
-        if (answer.view === 'simulate' || answer.view === 'gcode') { const p = program(shown), r = readProgram(p.gcode); reply = `가상 가공을 시작합니다. G코드 ${r.lines.length - 1}줄, 공구 ${p.tools.length}개, 기계 시간으로 약 ${Math.max(1, Math.round(r.seconds / 60))}분입니다.`; }
-        say('claude', reply, 'view'); return { ok: true, action: 'view', reply };
-      }
+      if (answer.action === 'view' && VIEWS.includes(answer.view)) return show(answer.view, answer.reply);
       if (answer.action !== 'design') { say('claude', answer.reply, answer.action); return { ok: true, action: answer.action, reply: answer.reply }; }
       const problems = validateSpec(answer.spec);
       if (problems.length) {
@@ -198,10 +203,10 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
         return;
       }
       if (upload?.[2].startsWith('look')) return sendFile(res, path.join(mediaDir, upload[1], upload[2]));
-      const wanted = /^\/(?:api\/program\/(\d{1,6})|parts\/(\d{1,6})\/program\.nc)$/.exec(pathname);
-      if (wanted) {
+      const wanted = /^\/(?:api\/program\/(\d{1,6})|parts\/(\d{1,6})\/program)(-2)?(\.nc)?$/.exec(pathname);
+      if (wanted && !wanted[1] === !!wanted[4]) {
         const r = state.revisions.find((v) => v.rev === Number(wanted[1] ?? wanted[2])); if (!r) return json(res, 404, { error: '없는 도면입니다' });
-        const p = program(r); if (wanted[1]) return json(res, 200, p);
+        const p = program(r, wanted[3] ? 2 : 1); if (wanted[1]) return json(res, 200, p);
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(p.gcode.replace(/\n/g, '\r\n'));
       }
       const part = /^\/parts\/(\d{1,6})\/(part\.stl|part\.step|drawing\.svg)$/.exec(pathname);

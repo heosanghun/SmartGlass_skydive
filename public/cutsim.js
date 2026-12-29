@@ -22,11 +22,19 @@ export class Stock {
       if (!inside) { if (shape !== 'box') { dx = -x / r; dy = -y / r; } else if (Math.abs(x) > L / 2) dx = -Math.sign(x); else dy = -Math.sign(y); }
       this.mark.set([128 + dx * 127, 128 + dy * 127, 0, 255], k * 4);
     }
-    this.removed = 0;
+    this.removed = 0; if (this.turned) this.turnOver(this.turned);
+  }
+  /** Puts in the workpiece another run has left, turned over about Y. height: of the finished part, which joins the two zero points. */
+  turnOver(done) {
+    this.turned = done; const { first, height } = done, { nx, ny, h } = this, { bottom } = this.stock; this.under ??= new Float32Array(nx * ny); // under: where the material of a cell ends below; cut down to there, nothing is left
+    for (let j = 0, k = 0; j < ny; j++) for (let i = 0; i < nx; i++, k++) {
+      const q = j * nx + nx - 1 - i; this.under[k] = -height - first.h[q];
+      if (first.mark[q * 4 + 2]) this.mark.set([255 - first.mark[q * 4], first.mark[q * 4 + 1], h[k] > bottom ? 0 : 255, first.mark[q * 4 + 3]], k * 4);
+    }
   }
   /** Moves the tool tip in a straight line; returns the removed volume in mm3. rapid = the spindle should be in air. */
   cut(tool, a, b) {
-    const { h, mark, nx, ny, cell } = this, R = tool.d / 2, R2 = R * R;
+    const { h, mark, nx, ny, cell, under } = this, R = tool.d / 2, R2 = R * R;
     if (Math.min(a.z, b.z) >= this.stock.top) return 0;
     const i0 = Math.max(0, Math.ceil((Math.min(a.x, b.x) - R - this.x0) / cell)), i1 = Math.min(nx - 1, Math.floor((Math.max(a.x, b.x) + R - this.x0) / cell));
     const j0 = Math.max(0, Math.ceil((Math.min(a.y, b.y) - R - this.y0) / cell)), j1 = Math.min(ny - 1, Math.floor((Math.max(a.y, b.y) + R - this.y0) / cell));
@@ -41,6 +49,7 @@ export class Stock {
         if (d2 > R2) continue;
         const z = a.z + t * dz + (flat ? 0 : profile(tool, Math.sqrt(d2)));
         if (z > h[k] + 1e-4) continue;
+        if (under && z <= under[k] + 1e-3) { sum += Math.max(0, h[k] - Math.max(under[k], z)); h[k] = this.stock.bottom; mark[k * 4 + 2] = 255; continue; } // through: the edge that shows was made from the other side
         sum += h[k] - z; h[k] = z;
         let ux = ex, uy = ey;
         if (d2 < edge && len2 > 0) { const s = Math.min(1, t + Math.sqrt((R2 - d2) / len2)); ux = x - s * dx; uy = y - s * dy; } // floor: where the cutter last left this spot
@@ -72,6 +81,9 @@ export function heightsFromStl(buffer, grid, height) {
   }
   return out;
 }
+
+/** What the second side should look like: flat at Z0 where the part is solid, open where it is not. top: the first side's design heights on the same grid. */
+export const turnedDesign = (top, grid, height) => top.map((_, k) => { const i = k % grid.nx; return top[k - i + grid.nx - 1 - i] > -height + 1e-3 ? 0 : -height; });
 
 /** Compares the machined stock with the design, ignoring one grid step around edges. Depths in mm. */
 export function compare(grid, target, height, cones = []) {
