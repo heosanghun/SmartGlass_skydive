@@ -102,6 +102,10 @@ test('small print is cut out of the original at the named cells and looked at ag
   assert.ok(at(0.5, 0.5)[1] < 60 && at(0.25, 0.25)[1] < 60 && at(0.05, 0.05)[1] > 200, 'the red cell fills the middle'); assert.ok(info.width >= 1100);
   assert.equal((await enlarge(original, [{ from: 'L16', to: 'P16' }], dir)).length, 1); // past the edge of an upright photo: cut to what exists
 });
+test('a drawing is taken for a hollow part only when a second look finds work on its sides', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'sky-')), file = path.join(dir, 'look-1.jpg'); await sharp({ create: { width: 400, height: 300, channels: 3, background: '#fff' } }).jpeg().toFile(file); const first = { kind: 'drawing', summary: 's', details: [], unclear: [], closer: [], body: true };
+  for (const [side_work, body, want] of [[[{ what: 'a', view: 'b' }, { what: 'c', view: 'd' }], true, true], [[{ what: 'a', view: 'b' }], true, undefined], [[], false, undefined]]) assert.equal((await examine([file], { kind: 'photo' }, async (q) => (q.schema.properties.side_work ? { side_work, body } : first))).body, want);
+});
 test('a drawing gets a plan view with rulers only when two looks agree on the overall size', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'sky-')), { picture, want } = await exercise(6, 3, 'drawing'), { width, height } = await sharp(picture).metadata(), { length, width: across } = want.spec.base; await sharp(picture).extract({ left: 0, top: 0, width, height: Math.round(height * 0.72) }).jpeg().toFile(path.join(dir, 'plan.jpg'));
   const ends = (h) => ({ numbers: '', width: length, height: h }); let n = 0;

@@ -1,4 +1,5 @@
 import { curved, deepest } from '../public/floor.js';
+import { sectionsSchema, solidsSchema, validateSolids } from './solids.js';
 
 // The only thing a voice command can change: a bounded list of dimensions (mm).
 const num = (min, max) => ({ type: 'number', minimum: min, maximum: max });
@@ -28,6 +29,9 @@ export const specSchema = obj({
   corners: obj({ type: { type: 'string', enum: ['none', 'fillet', 'chamfer'] }, size: num(0, 200) }),
 });
 
+/** A part built of solids has the same fields, so every screen can show it, and the solids besides. */
+const wholeSchema = obj({ ...specSchema.properties, solids: solidsSchema, sections: sectionsSchema });
+
 // What a voice command may do to the tablet picture. It never touches the part or its approval.
 export const VIEWS = ['spin', 'stop', 'front', 'back', 'left', 'right', 'top', 'bottom', 'iso', 'zoom_in', 'zoom_out', 'model', 'drawing',
   'simulate', 'gcode', 'pause', 'resume', 'restart', 'faster', 'slower', 'finish', 'example', 'turn_over', 'learn', 'notes', 'sound_up', 'sound_down', 'sound_on', 'sound_off'];
@@ -49,8 +53,8 @@ function check(schema, value, path, errors) {
     if (value.length < (schema.minItems ?? 0)) errors.push(`${path}: 최소 ${schema.minItems}개`);
     if (value.length > schema.maxItems) errors.push(`${path}: 최대 ${schema.maxItems}개`);
     value.forEach((v, i) => check(schema.items, v, `${path}[${i}]`, errors));
-  } else if (schema.type === 'number') {
-    if (typeof value !== 'number' || !Number.isFinite(value)) errors.push(`${path}: 숫자가 아닙니다`);
+  } else if (schema.type === 'number' || schema.type === 'integer') {
+    if (typeof value !== 'number' || !Number.isFinite(value) || (schema.type === 'integer' && !Number.isInteger(value))) errors.push(`${path}: 숫자가 아닙니다`);
     else if (value < schema.minimum || value > schema.maximum) errors.push(`${path}: ${schema.minimum}~${schema.maximum}mm 범위를 벗어남 (${value})`);
   } else if (schema.type === 'string') {
     if (typeof value !== 'string' || (schema.enum && !schema.enum.includes(value)) || (schema.minLength && !value.trim()) || value.length > (schema.maxLength ?? 1e4)) errors.push(`${path}: 값이 올바르지 않습니다`);
@@ -67,8 +71,9 @@ const NONE = { holes: [], pockets: [], cavities: [] };
 /** Returns a list of problems in Korean; an empty list means the part can be built. */
 export function validateSpec(spec) {
   const errors = [];
-  check(specSchema, spec, 'spec', errors);
+  check(spec?.solids ? wholeSchema : specSchema, spec, 'spec', errors);
   if (errors.length) return errors;
+  if (spec.solids) return validateSolids(spec);
   const { base, corners } = spec;
   const box = base.shape === 'box';
   if (box && (base.length < 0.5 || base.width < 0.5)) errors.push('가로와 세로 치수가 필요합니다');

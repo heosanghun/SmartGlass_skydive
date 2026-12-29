@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { readBody } from './body.js';
 import { difference, surface } from './learn/grade.js';
 import { measure as realMeasure } from './measure.js';
 import { validateSpec } from './spec.js';
@@ -68,6 +69,7 @@ function rim(spec) {
 const YES = /^(네|넵|예|응|어|맞아|맞아요|맞습니다|맞네|그래|그래요|좋아|좋아요|오케이|확인)([,. ]*(네|맞아|맞아요|맞습니다|그대로|그렇게|만들어|만들어 ?줘|해 ?줘|진행해 ?줘))*[.!]*$/;
 /** Reads a photographed drawing like readBoth(). Which side of a free outline is high and which is low was read wrongly in the same way by both readers before, so agreement proves nothing about it: the operator is asked once. */
 export async function readTwice(interpret, photo, lessons, how = {}) {
+  if (photo.note?.body) return (how.readBody ?? readBody)(photo, { ...(how.text && { text: how.text }), recent: how.recent ?? [] }).catch((e) => { console.error('body:', e.message); return null; });
   const { earlier } = photo; if (earlier?.heights && YES.test((how.text ?? '').trim())) return { ...earlier.readings[0], agreed: true };
   const r = await readBoth(interpret, photo, lessons, how); if (r?.action !== 'design' || !r.spec.cavities.length || earlier?.heights) return r;
   return { action: 'question', view: 'none', spec: null, heights: true, reply: `도면의 외곽선을 읽었습니다. 제가 보기에는 ${rim(r.spec)}. 단면도와 같으면 "맞아"라고, 다르면 어디가 몇 mm 낮은지 말씀해 주시겠어요?`, readings: [keep(r)] };

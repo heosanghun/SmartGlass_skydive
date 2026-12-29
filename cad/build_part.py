@@ -1,6 +1,6 @@
 """Build a part from a validated spec with FreeCAD. Usage: python build_part.py spec.json out_dir
 Part is centred on X/Y with its bottom at Z=0; holes and pockets are cut from the top. Units: mm."""
-import json, math, os, sys
+import json, math, os, struct, sys
 import FreeCAD as App
 import Part
 import TechDraw
@@ -101,7 +101,78 @@ def cavity_tool(c, h):
     return tool
 
 
+def outlined(points):
+    """[(u, v, bulge)] as the path that wire() takes, for each axis."""
+    return [{"x": u, "y": v, "bulge": b} for u, v, b in points]
+
+
+def one_solid(s):
+    """A box, cylinder, cone or prism between two planes across an axis. It is made along Z and then laid along its axis."""
+    a, b, u, v = s["from"], s["to"], s["u"], s["v"]
+    if s["shape"] in ("cylinder", "cone"):
+        r, e = s["diameter"] / 2, (s["end_diameter"] if s["shape"] == "cone" else s["diameter"]) / 2
+        body = Part.makeCylinder(r, b - a, V(u, v, a)) if abs(r - e) < 1e-9 else Part.makeCone(r, e, b - a, V(u, v, a))
+    else:
+        if s["shape"] == "prism":
+            path = outlined([(p["u"], p["v"], p["bulge"]) for p in s["outline"]])
+        else:
+            l, w, r, k = s["length"] / 2, s["width"] / 2, s["radius"], math.tan(math.pi / 8)
+            if r < 1e-6:
+                pts = [(-l, -w, 0), (l, -w, 0), (l, w, 0), (-l, w, 0)]
+            else:
+                pts = [(-l + r, -w, 0), (l - r, -w, k), (l, -w + r, 0), (l, w - r, k), (l - r, w, 0), (-l + r, w, k), (-l, w - r, 0), (-l, -w + r, k)]
+            pts = [p for i, p in enumerate(pts) if math.hypot(p[0] - pts[(i + 1) % len(pts)][0], p[1] - pts[(i + 1) % len(pts)][1]) > 1e-6]
+            path = outlined([(u + x, v + y, c) for x, y, c in pts])
+        body = Part.Face(wire(path, a)).extrude(V(0, 0, b - a))
+    # (u, v, along) becomes (along, u, v) for X, (u, along, v) for Y and stays for Z
+    if s["axis"] == "x":
+        body = placed(body, V(0, 1, 0), V(0, 0, 1), V(1, 0, 0))
+    elif s["axis"] == "y":  # turned about X and then mirrored, because X, Z, Y is a left-handed order
+        body = placed(body, V(1, 0, 0), V(0, 0, 1), V(0, -1, 0)).mirror(V(0, 0, 0), V(0, 1, 0))
+    return body
+
+
+def placed(shape, x, y, z):
+    shape = shape.copy()
+    shape.Placement = App.Placement(V(0, 0, 0), App.Rotation(x, y, z, "XYZ"))
+    return shape
+
+
+def solids_of(s):
+    out = []
+    for i in range(s["count"]):
+        t, turn = dict(s), math.radians(s["start_angle"] + 360 * i / s["count"])
+        if s["count"] > 1:
+            r = s["pitch_diameter"] / 2
+            du, dv = r * math.cos(turn), r * math.sin(turn)
+            t["u"], t["v"] = s["u"] + du, s["v"] + dv
+            t["outline"] = [{"u": p["u"] + du, "v": p["v"] + dv, "bulge": p["bulge"]} for p in s["outline"]]
+        body = one_solid(t)
+        out.append(body)
+        if s["mirror"] in ("x", "xy"):
+            out.append(body.mirror(V(0, 0, 0), V(1, 0, 0)))
+        if s["mirror"] in ("y", "xy"):
+            out += [b.mirror(V(0, 0, 0), V(0, 1, 0)) for b in out[-2 if s["mirror"] == "xy" else -1:]]
+    return out
+
+
+def build_solids(solids):
+    body = None
+    for s in solids:
+        tools = solids_of(s)
+        if s["op"] == "cut":
+            body = body.cut(tools)
+        else:
+            body = tools[0].fuse(tools[1:]) if body is None and len(tools) > 1 else tools[0] if body is None else body.fuse(tools)
+    body = body.removeSplitter()
+    if len(body.Solids) != 1 or not body.isValid() or body.Volume <= 0:
+        raise ValueError(f"하나로 이어진 올바른 입체가 아닙니다 (떨어진 조각 {len(body.Solids)}개)")
+    return body.Solids[0]
+
+
 def build(spec):
+    if spec.get("solids"):
+        return build_solids(spec["solids"])
     b, h = spec["base"], spec["base"]["height"]
     if b["shape"] == "box":
         body = Part.makeBox(b["length"], b["width"], h, V(-b["length"] / 2, -b["width"] / 2, 0))
@@ -145,10 +216,12 @@ VIEWS = {
     "front": App.Matrix(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1),
     "right": App.Matrix(0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1),
     "bottom": App.Matrix(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1),
+    "back": App.Matrix(-1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1),
+    "left": App.Matrix(0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, 0, 0, 0, 1),
 }
 
 
-def view_paths(shape, matrix):
+def view_paths(shape, matrix, fine=48):
     s = shape.copy()
     s.Placement = App.Placement(V(0, 0, 0), App.Rotation(matrix))
     groups = TechDraw.projectEx(s, V(0, 0, 1))
@@ -159,7 +232,7 @@ def view_paths(shape, matrix):
                 continue
             for e in groups[g].Edges:
                 line = isinstance(e.Curve, (Part.Line, Part.LineSegment))
-                pts = [v.Point for v in (e.Vertexes[0], e.Vertexes[-1])] if line else e.discretize(48)
+                pts = [v.Point for v in (e.Vertexes[0], e.Vertexes[-1])] if line else e.discretize(fine)
                 out[kind].append("M" + "L".join(f"{p.x:.3f} {-p.y:.3f}" for p in pts))
     return out
 
@@ -205,17 +278,85 @@ def drawing(shape, below=False):
     return "".join(svg)
 
 
+def hatched(shape, matrix, at):
+    """The faces where a plane z = at (in the turned part) goes through material, as one filled path."""
+    s = shape.copy()
+    s.Placement = App.Placement(V(0, 0, 0), App.Rotation(matrix))
+    d = ""
+    for w in s.slice(V(0, 0, 1), at):
+        pts = [p for e in w.OrderedEdges for p in (e.discretize(2 if isinstance(e.Curve, (Part.Line, Part.LineSegment)) else 40) if e.Orientation == "Forward" else e.discretize(2 if isinstance(e.Curve, (Part.Line, Part.LineSegment)) else 40)[::-1])]
+        d += "M" + "L".join(f"{p.x:.3f} {-p.y:.3f}" for p in pts) + "Z"
+    return d
+
+
+def sheet(shape, sections, base):
+    """Six places on one sheet: from above, from the left, the front, the right, and up to three sections. For parts with more than a top and a bottom."""
+    L, W, H = base["length"], base["width"], base["height"]
+    gap, f = 0.2 * max(L, W, H), 0.036 * max(L, W, H)
+    left, right = -L / 2 - gap - W / 2, L / 2 + gap + W / 2
+    fy = W / 2 + gap + H
+    items = [("top", "평면도", 0, 0, None), ("left", "좌측면도", left, fy, None), ("front", "정면도", 0, fy, None), ("right", "우측면도", right, fy, None)]
+    sy = fy + gap * 1.3 + H
+    free = [("y", 0, sy), ("x", right, sy), ("x", left, sy), ("y", 0, sy + gap * 1.3 + H)]
+    low = fy
+    for c in sections:
+        spot = next((p for p in free if p[0] == c["axis"]), None)
+        if not spot:
+            continue
+        free.remove(spot)
+        low = max(low, spot[2])
+        look = {("y", "+"): "front", ("y", "-"): "back", ("x", "+"): "left", ("x", "-"): "right"}[c["axis"], c["toward"]]
+        items.append((look, f'단면 {c["name"]}', spot[1], spot[2], c))
+    x0, y0 = left - W / 2 - gap, -W / 2 - gap
+    wide, high = right + W / 2 + gap - x0, low + gap - y0
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x0:.3f} {y0:.3f} {wide:.3f} {high:.3f}" font-family="sans-serif" font-size="{f:.3f}">',
+           '<style>.v{fill:none;stroke:currentColor;vector-effect:non-scaling-stroke;stroke-width:1.6}.h{fill:none;stroke:currentColor;opacity:.4;vector-effect:non-scaling-stroke;stroke-width:1;stroke-dasharray:5 4}'
+           '.d{fill:none;stroke:currentColor;opacity:.7;vector-effect:non-scaling-stroke;stroke-width:1}text{fill:currentColor;text-anchor:middle}</style>',
+           f'<defs><pattern id="cut" width="{f*0.5:.3f}" height="{f*0.5:.3f}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V{f*0.5:.3f}" stroke="currentColor" stroke-width="{f*0.07:.3f}" opacity=".75"/></pattern></defs>']
+    big = 4 * max(L, W, H)
+    for key, name, x, y, c in items:
+        s, extra = shape, ""
+        if c:  # what lies behind the plane, seen like the front or the left view
+            at, near = c["at"], 0 if c["toward"] == "+" else big
+            keep = Part.makeBox(big, big, big, V(-big / 2, at - near, -big / 2) if c["axis"] == "y" else V(at - near, -big / 2, -big / 2))
+            s = shape.common(keep)
+            extra = f'<path fill="url(#cut)" fill-rule="evenodd" d="{hatched(shape, VIEWS[key], -at if c["toward"] == "+" else at)}"/>'
+        p = view_paths(s, VIEWS[key], 96)
+        hidden = "" if c else f'<path class="h" d="{"".join(p["hidden"])}"/>'
+        svg.append(f'<g transform="translate({x:.3f} {y:.3f})">{extra}{hidden}<path class="v" d="{"".join(p["visible"])}"/></g>')
+        svg.append(f'<text x="{x:.3f}" y="{(y + W / 2 if key == "top" else y) + f * 1.6:.3f}">{name}</text>')
+    fmt, t = lambda n: f"{round(n, 3):g}", f * 0.35
+    top = -W / 2 - gap * 0.3
+    svg.append(f'<path class="d" d="M{-L/2:.3f} {top:.3f}H{L/2:.3f}M{-L/2:.3f} {top-t:.3f}v{2*t:.3f}M{L/2:.3f} {top-t:.3f}v{2*t:.3f}"/><text x="0" y="{top-f*0.45:.3f}">{fmt(L)}</text>')
+    for x, ya, yb, n in ((-L / 2 - gap * 0.3, -W / 2, W / 2, W), (-L / 2 - gap * 0.3, fy - H, fy, H)):
+        svg.append(f'<path class="d" d="M{x:.3f} {ya:.3f}V{yb:.3f}M{x-t:.3f} {ya:.3f}h{2*t:.3f}M{x-t:.3f} {yb:.3f}h{2*t:.3f}"/><text transform="translate({x-f*0.45:.3f} {(ya+yb)/2:.3f}) rotate(-90)">{fmt(n)}</text>')
+    svg.append('</svg>')
+    return "".join(svg)
+
+
+def small_stl(shape, file):
+    """A binary STL: parts with many faces would make a very large text file."""
+    points, faces = shape.tessellate(0.06)
+    with open(file, "wb") as fh:
+        fh.write(b"part".ljust(80, b" ") + struct.pack("<I", len(faces)))
+        for f in faces:
+            fh.write(struct.pack("<12fH", 0, 0, 0, *[c for i in f for c in points[i]], 0))
+
+
 def main(spec_path, out):
     with open(spec_path, encoding="utf-8") as fh:
         spec = json.load(fh)
     shape = build(spec)
+    bb = shape.BoundBox  # before it is meshed: afterwards it is that of the triangles
     shape.exportStep(os.path.join(out, "part.step"))
     size = max(shape.BoundBox.XLength, shape.BoundBox.YLength, shape.BoundBox.ZLength)
     round_floor = any((c.get("floor") or {}).get("type", "flat") != "flat" for s in (spec, spec.get("bottom") or {}) for c in s.get("cavities", []))
-    shape.exportStl(os.path.join(out, "part.stl"), 0.01 if round_floor else max(0.01, min(0.1, size / 1000)))
+    if spec.get("solids"):
+        small_stl(shape, os.path.join(out, "part.stl"))
+    else:
+        shape.exportStl(os.path.join(out, "part.stl"), 0.01 if round_floor else max(0.01, min(0.1, size / 1000)))
     with open(os.path.join(out, "drawing.svg"), "w", encoding="utf-8") as fh:
-        fh.write(drawing(shape, any((spec.get("bottom") or {}).values())))
-    bb = shape.BoundBox
+        fh.write(sheet(shape, spec.get("sections", []), spec["base"]) if spec.get("solids") else drawing(shape, any((spec.get("bottom") or {}).values())))
     report = {"size": [round(v, 3) for v in (bb.XLength, bb.YLength, bb.ZLength)], "volume_cm3": round(shape.Volume / 1000, 3),
               "mass_g": round(shape.Volume / 1000 * DENSITY[spec["material"]], 1), "faces": len(shape.Faces)}
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as fh:

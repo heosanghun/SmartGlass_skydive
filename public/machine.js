@@ -244,7 +244,7 @@ async function open(rev, name, which = 1) {
     schedule(next.ops);
     $('warnings').replaceChildren(...next.warnings.map((w) => { const li = document.createElement('li'); li.textContent = w; return li; })); $('warnhead').hidden = !next.warnings.length; $('warnhead').querySelector('span').textContent = `확인할 점 ${next.warnings.length}개`; $('download').href = `/parts/${rev}/program${which === 2 ? '-2' : ''}.nc`; $('download').download = `${next.file}.nc`;
     setSpeed(SPEEDS.find((s) => prog.seconds / s < 75) ?? 50); view('part'); camera.position.copy(tween.b); controls.target.copy(tween.tb); tween = null; setPlaying(true);
-  } catch (e) { if (mine !== turn) return; job = null; $('empty').hidden = false; $('empty').textContent = `가공 시뮬레이션을 준비하지 못했습니다. ${e.message}`; }
+  } catch (e) { if (mine !== turn) return; job = null; $('empty').hidden = false; $('empty').textContent = /^이 부품은/.test(e.message) ? e.message : `가공 시뮬레이션을 준비하지 못했습니다. ${e.message}`; }
 }
 live((s) => {
   const r = s.revisions.find((x) => x.rev === s.current);

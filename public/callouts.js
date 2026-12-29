@@ -12,11 +12,25 @@ function floorPoint({ outline, islands }, halfX, halfY) {
   }
   return best;
 }
-/** What can be pointed at on a part: { title, text, points: [[x, y, z]], below }, z from the underside. below: it is cut from the underside. */
+/** What can be pointed at on a part: { title, text, points: [[x, y, z]], below, faces }, z from the underside. below: it is cut from the underside. faces: which way each point looks, when it can only be seen from there. */
 export function features(s) {
   const top = s.base.height, below = s.bottom ? oneSide({ ...s.bottom, base: s.base, corners: { type: 'none' } }).map((f) => ({ ...f, title: `밑면 ${f.title}`, below: true, points: f.points.map(([x, y, z]) => [x, y, top - z]) })) : [];
-  return [...oneSide(s), ...below];
+  return [...(s.solids ? named(s) : oneSide(s)), ...below];
 }
+/** Parts built of solids name their own features. Each is pointed at where it opens to the outside. */
+function named({ solids, base }) {
+  const join = { x: (w, u, v) => [w, u, v], y: (w, u, v) => [u, w, v], z: (w, u, v) => [u, v, w] }, half = { x: 0, y: 0, z: base.height / 2 }, all = new Map(), foot = (s) => s.axis === 'z' && s.from <= 0 && s.to < base.height * 0.8; // open above and below, like a hole in a foot
+  for (const s of solids) {
+    if (!s.label || (!all.has(s.label) && all.size >= 10)) continue; const end = foot(s) || Math.abs(s.to - half[s.axis]) >= Math.abs(s.from - half[s.axis]) ? 1 : -1, w = end > 0 ? s.to : s.from, seen = s.op === 'cut' && (foot(s) ? [0, Math.sign(s.v), 1] : join[s.axis](end, 0, 0)), f = all.get(s.label) ?? { points: [], faces: [] }, put = (x, y, p) => { f.points.push([p[0] * x, p[1] * y, p[2]]); f.faces.push(seen ? [seen[0] * x, seen[1] * y, seen[2]] : null); }; all.set(s.label, f);
+    for (let i = 0; i < s.count; i++) {
+      const a = ((s.start_angle + (360 * i) / s.count) * Math.PI) / 180, r = s.count > 1 ? s.pitch_diameter / 2 : 0, l = s.outline.length || 1, mid = (k) => (s.shape === 'prism' ? s.outline.reduce((t, p) => t + p[k], 0) / l : s[k]), p = join[s.axis](w, mid('u') + r * Math.cos(a) - (s.op === 'add' && s.count === 1 ? s.diameter * 0.44 : 0), mid('v') + r * Math.sin(a));
+      put(1, 1, p); if (s.mirror.includes('y')) put(1, -1, p); if (s.mirror.includes('x')) put(-1, 1, p); if (s.mirror === 'xy') put(-1, -1, p);
+    }
+  }
+  return [...all].map(([label, f]) => { const at = label.search(/[ØØ⌀0-9]|\bM\d/); return { title: at > 0 ? label.slice(0, at).trim() || label : label, text: at > 0 ? label.slice(at) : '', ...f }; });
+}
+/** Does point k of a feature look at the eye, which is measured from the middle of the part? */
+const toward = (f, k, eye, height) => { const d = f.faces?.[k], p = f.points[k]; return !d || d[0] * (eye.x - p[0]) + d[1] * (eye.y - p[1]) + d[2] * (eye.z + height / 2 - p[2]) > 0; };
 function oneSide(s) {
   const round = s.base.shape === 'cylinder', hx = (round ? s.base.diameter : s.base.length) / 2, hy = (round ? s.base.diameter : s.base.width) / 2, top = s.base.height, holes = new Map(), out = [];
   for (const h of s.holes) {
@@ -51,6 +65,11 @@ export class Callouts {
     this.sizes = (this.round ? [`Ø${n(base.diameter)}`, null, n(size[2])] : size.map(n)).map((t) => { const e = document.createElement('span'); e.className = 'size'; e.textContent = t; e.hidden = !t; return e; });
     this.box.replaceChildren(...this.sizes, ...this.tags); this.wide = this.tags.map((b) => b.offsetWidth);
   }
+  /** The side to look from when a feature cannot be seen now, or null. */
+  side(i, eye) {
+    const f = this.list[i], a = f?.faces?.filter(Boolean); if (!a?.length || a.length < f.points.length || f.points.some((p, k) => toward(f, k, eye, this.size[2]))) return null;
+    const [x, y, z] = a[0]; return z ? (z > 0 ? 'top' : 'bottom') : x ? (x > 0 ? 'right' : 'left') : y > 0 ? 'back' : 'front';
+  }
   mark(i) { this.on = i; this.tags?.forEach((b, k) => b.setAttribute('aria-pressed', k === i)); }
   draw(eye, project, free) {
     if (!this.size) return; const out = [], line = (a, b, cls = '') => out.push(`<path class="${cls}" d="M${a[0].toFixed(1)} ${a[1].toFixed(1)}L${b[0].toFixed(1)} ${b[1].toFixed(1)}"/>`);
@@ -65,10 +84,10 @@ export class Callouts {
       line(p, q); line(project(s[0]), project(over(s[0])), 'ext'); line(project(s[1]), project(over(s[1])), 'ext');
       tag.style.transform = `translate(${((p[0] + q[0]) / 2).toFixed(1)}px,${((p[1] + q[1]) / 2).toFixed(1)}px) translate(-50%,-50%)`;
     });
-    const roomy = free.right - free.left > 560, above = eye.z > 0, pts = this.list.map((f) => f.points.map(project)), tops = pts.map((p) => p.reduce((m, q) => (q[1] < m[1] ? q : m))), shown = this.list.map((f, i) => i).filter((i) => above !== Boolean(this.list[i].below)), spot = []; place(shown.map((i) => ({ x: tops[i][0], w: this.wide[i] })), free.left + 8, free.right - 8).forEach((s, k) => { spot[shown[k]] = s; });
+    const roomy = free.right - free.left > 560, above = eye.z > 0, pts = this.list.map((f) => f.points.filter((p, k) => toward(f, k, eye, this.size[2])).map(project)), open = this.list.map((f, i) => above !== Boolean(f.below) && pts[i].length > 0), tops = pts.map((p) => p.reduce((m, q) => (q[1] < m[1] ? q : m), p[0])), shown = this.list.map((f, i) => i).filter((i) => open[i]), spot = []; place(shown.map((i) => ({ x: tops[i][0], w: this.wide[i] })), free.left + 8, free.right - 8).forEach((s, k) => { spot[shown[k]] = s; });
     const rows = roomy ? Math.max(-1, ...shown.map((i) => spot[i].row)) + 1 : 1, high = Math.max(free.top + 8, Math.min(...box.map((p) => p[1])) - 36 - rows * 52);
     this.tags.forEach((b, i) => {
-      const seen = above !== Boolean(this.list[i].below); b.hidden = !seen || (!roomy && i !== this.on); if (!seen) return; const at = roomy ? spot[i] : { x: Math.max(free.left + 8, Math.min(free.right - 8 - this.wide[i], tops[i][0] - this.wide[i] / 2)), row: 0 }, // on a phone only the chosen one is named, or the labels would hide the part
+      const seen = open[i]; b.hidden = !seen || (!roomy && i !== this.on); if (!seen) return; const at = roomy ? spot[i] : { x: Math.max(free.left + 8, Math.min(free.right - 8 - this.wide[i], tops[i][0] - this.wide[i] / 2)), row: 0 }, // on a phone only the chosen one is named, or the labels would hide the part
          top = high + at.row * 52, p = tops[i], cls = i === this.on ? 'on' : ''; b.style.transform = `translate(${at.x.toFixed(1)}px,${top.toFixed(1)}px)`;
       if (!b.hidden) line([Math.max(at.x + 14, Math.min(at.x + this.wide[i] - 14, p[0])), top + 44], p, cls); for (const q of pts[i]) out.push(`<circle class="dot ${cls}" cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="4"/>`);
     });

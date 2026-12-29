@@ -61,12 +61,16 @@ export class Stock {
   }
 }
 
-/** Top-down height map of a part STL (bottom at Z=0) on the stock's grid, in program coordinates (Z0 = top). Empty = -height. turned: the part lies turned over about Y, and its underside is Z0. */
-export function heightsFromStl(buffer, grid, height, turned = false) {
-  const out = new Float32Array(grid.nx * grid.ny).fill(-height), v = new DataView(buffer), pts = [];
-  const head = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
+/** The corners of every triangle of an STL file: x, y, z, x, y, z, ... */
+export function triangles(buffer) {
+  const v = new DataView(buffer), pts = [], head = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
   if (head === 'solid' && buffer.byteLength !== 84 + v.getUint32(80, true) * 50) for (const m of new TextDecoder().decode(buffer).matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)) pts.push(+m[1], +m[2], +m[3]);
   else for (let n = v.getUint32(80, true), i = 0; i < n; i++) for (let k = 0; k < 9; k++) pts.push(v.getFloat32(96 + i * 50 + k * 4, true));
+  return pts;
+}
+/** Top-down height map of a part STL (bottom at Z=0) on the stock's grid, in program coordinates (Z0 = top). Empty = -height. turned: the part lies turned over about Y, and its underside is Z0. */
+export function heightsFromStl(buffer, grid, height, turned = false) {
+  const out = new Float32Array(grid.nx * grid.ny).fill(-height), pts = triangles(buffer);
   if (turned) for (let p = 0; p < pts.length; p += 3) { pts[p] = -pts[p]; pts[p + 2] = height - pts[p + 2]; }
   for (let p = 0; p < pts.length; p += 9) {
     const [ax, ay, az, bx, by, bz, cx, cy, cz] = pts.slice(p, p + 9), det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);

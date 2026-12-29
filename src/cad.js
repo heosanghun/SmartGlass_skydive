@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { heightsFromStl, Stock } from '../public/cutsim.js';
 import { surface } from './learn/grade.js';
+import { meshDiffers } from './solids.js';
 
 const PYTHON = process.env.FREECAD_PYTHON ?? 'C:/Program Files/FreeCAD 1.1/bin/python.exe';
 const SCRIPT = fileURLToPath(new URL('../cad/build_part.py', import.meta.url));
@@ -26,13 +27,14 @@ export async function buildPart(spec, dir) {
   const specPath = path.join(dir, 'spec.json');
   await writeFile(specPath, JSON.stringify(spec, null, 2));
   await new Promise((resolve, reject) => {
-    execFile(PYTHON, [SCRIPT, specPath, dir], { timeout: 60_000, windowsHide: true }, (err, _out, stderr) => {
+    execFile(PYTHON, [SCRIPT, specPath, dir], { timeout: 120_000, windowsHide: true }, (err, _out, stderr) => {
       if (!err) return resolve();
       const line = stderr.split('\n').find((l) => l.startsWith('BUILD_ERROR'));
-      reject(new Error(err.killed ? '부품 생성이 60초 안에 끝나지 않았습니다' : `부품을 만들지 못했습니다: ${line?.slice(12).trim() ?? err.message.slice(0, 200)}`));
+      reject(new Error(err.killed ? '부품 생성이 2분 안에 끝나지 않았습니다' : `부품을 만들지 못했습니다: ${line?.slice(12).trim() ?? err.message.slice(0, 200)}`));
     });
   });
   const report = JSON.parse(await readFile(path.join(dir, 'report.json'), 'utf8'));
-  if (misbuilt(spec, await readFile(path.join(dir, 'part.stl'))) > 0.002) throw new Error('만들어진 입체가 치수와 맞지 않아 쓰지 않았습니다. 곡선이나 바닥 모양을 조금 바꿔 다시 말해 주세요.');
+  const stl = await readFile(path.join(dir, 'part.stl'));
+  if (spec.solids ? meshDiffers(spec, stl) > 0.004 : misbuilt(spec, stl) > 0.002) throw new Error('만들어진 입체가 치수와 맞지 않아 쓰지 않았습니다. 곡선이나 바닥 모양을 조금 바꿔 다시 말해 주세요.');
   return report;
 }

@@ -1,4 +1,5 @@
 // Shows what the learning loop is doing, what it has kept and why.
+import { loopView } from '/loopview.js';
 const $ = (id) => document.getElementById(id), el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined && text !== null) e.textContent = text; if (cls) e.className = cls; return e; };
 const points = (v) => (v === null || v === undefined ? '-' : `${Math.round(v * 100)}점`), STATUS = { start: '시작', kept: '채택', dropped: '버림', undone: '되돌림', stopped: '중단', trying: '시험 중' }, KIND = { inside: '안쪽', outside: '바깥', depth: '깊이', position: '위치' };
 const post = async (path, body) => (await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json();
@@ -19,9 +20,9 @@ function chart(v) {
   svg.onpointerleave = () => { cross.setAttribute('visibility', 'hidden'); tip.hidden = true; };
   const key = el('p', null, 'key'); key.append(el('span', '연습문제', 'one'), el('span', '처음 보는 문제(학습에 쓰지 않음)', 'two')); $('chart').replaceChildren(key, svg, tip);
 }
-function show(v) {
+let loop; function show(v) {
+  (loop ??= loopView($('loop'))).show(v);
   $('doing').textContent = v.doing ?? (v.on ? v.resting ?? '다음 세대를 기다리는 중' : '학습이 꺼져 있습니다'); $('doing').className = v.doing ? 'busy' : ''; $('on').setAttribute('aria-pressed', v.on); $('on').querySelector('span').textContent = v.on ? '학습 켜짐, 누르면 멈춤' : '학습 켜기';
-  $('facts').replaceChildren(...[['음성 연습', points(v.skill.speech)], ['도면 연습', points(v.skill.drawing)], ['처음 보는 문제', points(v.skill.locked)], ['지금 세대', v.active], ['오늘 쓴 횟수', `${v.used} / ${v.cap}`]].map(([k, q]) => { const d = el('div'); d.append(el('span', k), el('strong', q)); return d; }));
   $('lessons').replaceChildren(...v.lessons.map((l) => { const li = el('li', `${l.text} `), b = el('button', '지우기'); b.onclick = async () => { b.disabled = true; await post('/api/learn', { forget: l.id }); load(); }; li.append(b); return li; })); if (!v.lessons.length) $('lessons').replaceChildren(el('li', '아직 없습니다', 'note'));
   $('cases').replaceChildren(...v.cases.map((c) => { const d = el('div', c.text ?? '학습에 쓰지 않는 잠금 문제'); d.append(el('span', [c.kind === 'drawing' ? '도면' : '음성', c.own ? '확인받은 작업' : `${c.level}단계`, ...c.notes].join(', '), 'note')); return row(d, points(c.score)); }));
   $('variants').replaceChildren(...[...v.variants].reverse().slice(0, 30).map((g) => { const d = el('div', g.why); if (g.cause) d.append(el('span', `까닭: ${g.cause}`, 'note')); for (const c of g.changes ?? []) d.append(el('span', `${{ add: '더함', edit: '고침', remove: '뺌' }[c.op]}: ${c.text || c.id}`, 'note')); return row(g.id, g.parent ?? '-', STATUS[g.status] ?? g.status, d); }));
