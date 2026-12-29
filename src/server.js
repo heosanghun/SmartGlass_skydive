@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readProgram } from '../public/gcode.js';
 import { buildPart as realBuild } from './cad.js';
 import { makeProgram } from './cam.js';
+import { createGuild, GUILD_PATH } from './guild.js';
 import { interpret as realInterpret } from './interpret.js';
 import { createLearner } from './learn/loop.js';
 import { examine as realExamine, hasOriginal, lookFiles, MEDIA_PATH, receive } from './media.js';
@@ -22,7 +23,7 @@ const ABOUT_PHOTO = /사진|영상|동영상|찍은|찍었|촬영|이\s?도면|�
 const MAKE = /^(?=.*(?:[이그]도면|사진|찍은))(?:자|음|어|네|좋아|그럼|이제|클로드야?)*(?:방금|지금)?(?:내가|제가)?(?:찍은|보낸)?[이그]?(?:도면|사진|거|것)(?:속|에있는|에나온)?(?:도면|부품)?(?:그?대로|[이과]랑?똑같이|으로|로|을|를)?(?:똑같이|그대로)?(?:3d|쓰리디|입체)?(?:모델)?(?:으로|로|을|를)?좀?(?:만들어|그려|모델링해)(?:줘요?|주세요|주십시오|봐|보자)?$/i;
 export const onlyMake = (text) => MAKE.test(text.replace(/[\s.,!?~"']/g, ''));
 
-export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, examine = realExamine, remote = null, learning = false } = {}) {
+export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, examine = realExamine, remote = null, learning = false, guild = null } = {}) {
   await mkdir(dataDir, { recursive: true });
   const statePath = path.join(dataDir, 'state.json');
   let state = { revisions: [], current: 0, approved: null, log: [] };
@@ -206,6 +207,14 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       }
       const part = /^\/parts\/(\d{1,6})\/(part\.stl|part\.step|drawing\.svg)$/.exec(pathname);
       if (part) return sendFile(res, path.join(revDir(Number(part[1])), part[2]));
+      if (pathname === '/api/guild') return json(res, 200, { jobs: guild ? await guild.jobs() : [] });
+      const theirs = GUILD_PATH.exec(pathname);
+      if (theirs) {
+        let name, found = null; try { name = decodeURIComponent(theirs[1]); } catch { return json(res, 404, { error: 'not found' }); }
+        try { found = guild && await guild.file(name, theirs[2]); } catch (e) { if (!e.job) throw e; return json(res, 422, { error: e.message }); }
+        if (!found) return json(res, 404, { error: '없는 Guild 작업입니다' });
+        res.writeHead(200, { 'content-type': TYPES[path.extname(theirs[2])], 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); return res.end(found);
+      }
       const vendor = /^\/three\/(build\/three\.(?:module|core)\.js|examples\/jsm\/(?:controls\/OrbitControls|loaders\/STLLoader|environments\/RoomEnvironment)\.js)$/.exec(pathname);
       if (vendor) return sendFile(res, path.join(ROOT, 'node_modules/three', vendor[1]));
       if (PAGES[pathname]) {
@@ -231,5 +240,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const port = Number(process.env.PORT ?? 8787);
   let remote = null; // { host, login } written by remote.ps1
   try { remote = JSON.parse((await readFile(path.join(ROOT, 'data/remote.json'), 'utf8')).replace(/^\uFEFF/, '')); } catch (e) { if (e.code !== 'ENOENT') console.error('data/remote.json을 읽지 못해 원격 화면을 끕니다.', e.message); }
-  (await createApp({ remote, learning: process.env.LEARN !== 'off' })).listen(port, '127.0.0.1', () => console.log(`SmartGlass Skydive: http://localhost:${port} (태블릿)  http://localhost:${port}/voice (음성)`));
+  (await createApp({ remote, learning: process.env.LEARN !== 'off', guild: createGuild({ dir: path.join(ROOT, 'data/guild'), url: process.env.GUILD_URL }) })).listen(port, '127.0.0.1', () => console.log(`SmartGlass Skydive: http://localhost:${port} (태블릿)  http://localhost:${port}/voice (음성)`));
 }

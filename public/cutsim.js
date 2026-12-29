@@ -103,14 +103,14 @@ export function workpieceFromStl(buffer, grid, height, empty) {
 
 /** Compares the machined stock with the design, ignoring one grid step around edges. Depths in mm. */
 export function compare(grid, target, height, cones = []) {
-  let over = 0, left = 0, bad = 0, checked = 0;
+  let over = 0, left = 0, bad = 0, checked = 0, standing = 0;
   for (let j = 2; j < grid.ny - 2; j++) for (let i = 2; i < grid.nx - 2; i++) {
     const k = j * grid.nx + i; let lo = Infinity, hi = -Infinity;
     for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const v = target[k + b * grid.nx + a]; if (v < lo) lo = v; if (v > hi) hi = v; }
     const x = grid.x0 + i * grid.cell, y = grid.y0 + j * grid.cell, z = grid.h[k]; checked++;
     const cone = cones.some((c) => Math.hypot(x - c.x, y - c.y) <= c.r + grid.cell);
     const o = lo > -height + 1e-4 && !cone ? lo - z : 0, l = z - hi;
-    if (o > over) over = o; if (l > left) left = l; if (o > 0.05 || l > 0.05) bad++;
+    if (o > over) over = o; if (l > left) left = l; if (l > 0.05) standing += l; if (o > 0.05 || l > 0.05) bad++;
   }
-  return { overcut: over, leftover: left, badShare: bad / checked };
+  return { overcut: over, leftover: left, badShare: bad / checked, leftVolume: standing * grid.cell * grid.cell };
 }

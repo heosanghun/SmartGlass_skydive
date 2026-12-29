@@ -49,6 +49,17 @@
 
 예제는 `examples/milling-7.json`(밀링기능사 시험 7번)입니다. 원본에 치수가 없는 밑면 단차는 만들지 않았습니다.
 
+## Cogni-OS Guild 작업 보기
+
+Guild가 도면에서 만든 밀링 프로그램을 `/machine`에서 봅니다. 왼쪽 위 목록에서 작업과 세팅을 고르면 앞 세팅이 깎아 놓은 소재에서 시작하고, 끝나면 이 세팅의 목표 모양과 비교합니다. 주소로 바로 열 수도 있습니다: `/machine?guild=이름&setup=2`. 새 도면이 만들어지거나 "시뮬레이션 보여줘"라고 하면 도면 화면으로 돌아갑니다.
+
+작업이 들어오는 길은 두 가지이고, 둘 다 읽기만 합니다.
+
+- **같은 컴퓨터:** Guild에서 `scripts/skydive_link.py serve`를 켜 두면 `http://127.0.0.1:8097`에서 읽습니다. 다른 포트는 `GUILD_URL`로 정합니다. 이 컴퓨터 안의 주소만 됩니다.
+- **다른 컴퓨터:** Guild에서 `scripts/skydive_link.py pack 결과폴더`로 만든 작업 폴더(`index.json`, `setup_N.json`, STL)를 통째로 `data/guild/` 아래에 복사합니다.
+
+가상 기계가 모르는 것(선반, 탭, 나사 밀링, 각인)이 든 세팅은 목록에 이유와 함께 나오고 고를 수 없습니다. 화면의 바이스는 그림이며 실제 고정 방법이 아닙니다. Guild 프로그램은 이 화면에서 내려받을 수 없습니다. 검사와 승인이 Guild에 있기 때문입니다.
+
 ## 스스로 배우기
 
 서버가 켜져 있으면 아무도 쓰지 않는 동안 연습하고, 채점하고, 고칩니다. `/learn`(위쪽의 "자기개선")에서 봅니다.
@@ -80,22 +91,23 @@
 | `public/machine*.js` | 가상 MCT 화면과 소리 |
 | `public/callouts.js` | 부품 그림 위의 치수와 이름표 |
 | `public/style.css`, `public/machine.css`, `public/icons.svg` | 화면 모양. 색의 뜻은 네 가지뿐입니다. 파랑: 다음에 누를 것, 노랑: 사람이 확인할 것, 빨강: 오류, 초록: 확인 끝 |
+| `src/guild.js` | Cogni-OS Guild의 밀링 작업을 읽고 검사(읽기 전용) |
 | `src/server.js` | 화면과 기기 연결, 승인 기록 |
 | `public/` | 태블릿 화면과 음성 화면 |
 | `data/` | 만든 도면 (`r0001/part.step` 등, Git 제외) |
 
-설정: `PORT`, `CLAUDE_MODEL`(기본 sonnet), `CLAUDE_DRAWING_MODEL`(도면 사진을 읽을 때, 기본 opus), `FREECAD_PYTHON`. 테스트: `npm test`
+설정: `PORT`, `CLAUDE_MODEL`(기본 sonnet), `CLAUDE_DRAWING_MODEL`(도면 사진을 읽을 때, 기본 opus), `FREECAD_PYTHON`, `GUILD_URL`. 테스트: `npm test`
 
 ## 이어서 개발하기
 
 지금 되는 것: 음성 지시, FreeCAD 부품 생성, 태블릿 3D와 3면도, 승인 기록, G코드 생성, 가상 MCT 가공과 도면 비교, 다른 PC에서 보기.
 
-아직 없는 것: 실제 기계 전송(일부러 뺌), 뒤집기 가공, Mastercam 연결, 글라스 마이크와 카메라 입력, 전문가 노하우 기록.
+아직 없는 것: 실제 기계 전송(일부러 뺌), 말로 만든 도면의 뒤집기 가공(Guild 작업은 세팅별로 볼 수 있음), Mastercam 연결, 글라스 마이크와 카메라 입력, 전문가 노하우 기록.
 
 다른 컴퓨터에서 시작할 때:
 
 1. `git clone` 후 `npm ci`
-2. FreeCAD 1.1을 설치하고 `FREECAD_PYTHON`에 `import FreeCAD`가 되는 파이썬 경로를 지정합니다. 리눅스에서는 아직 시험하지 않았습니다.
+2. FreeCAD 1.1을 설치하고 `FREECAD_PYTHON`에 `import FreeCAD`가 되는 파이썬 경로를 지정합니다. 리눅스에서는 FreeCAD 없이 화면과 Guild 작업 보기만 시험했습니다(FreeCAD가 필요한 시험 10개는 실패합니다).
 3. `claude auth login`
 4. `npm test`가 모두 통과하는지 본 뒤 `npm start`
 

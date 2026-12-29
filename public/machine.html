@@ -5,7 +5,7 @@
 <body class="cell">
 <header class="top"><a class="mark" href="/"><svg class="i" aria-hidden="true"><use href="/icons.svg#cube"/></svg>Skydive</a><nav class="tabs" aria-label="화면"><a href="/">도면</a><a href="/machine" aria-current="page">가공 시뮬레이션</a><a href="/learn">자기개선</a></nav><p class="state"><svg class="i" aria-hidden="true"><use href="/icons.svg#machine"/></svg>가상 기계</p></header>
 <main class="view" id="view">
-  <div class="over"><h1 id="name">가공 준비 중</h1><div class="tools" role="toolbar" aria-label="보기">
+  <div class="over"><div class="what"><h1 id="name">가공 준비 중</h1><select id="source" aria-label="가공할 작업" hidden></select></div><div class="tools" role="toolbar" aria-label="보기">
     <button data-cam="part" aria-pressed="true" aria-label="부품 보기"><svg class="i" aria-hidden="true"><use href="/icons.svg#cube"/></svg><span>부품 보기</span></button><button data-cam="tool" aria-pressed="false" aria-label="공구 가까이"><svg class="i" aria-hidden="true"><use href="/icons.svg#tool"/></svg><span>공구 가까이</span></button><button data-cam="machine" aria-pressed="false" aria-label="기계 전체"><svg class="i" aria-hidden="true"><use href="/icons.svg#machine"/></svg><span>기계 전체</span></button><hr>
     <button id="coolant" aria-pressed="true" aria-label="절삭유"><svg class="i" aria-hidden="true"><use href="/icons.svg#drop"/></svg><span>절삭유</span></button><button id="sound" aria-pressed="false" aria-label="소리"><svg class="i" aria-hidden="true"><use href="/icons.svg#sound"/></svg><span>소리</span></button></div></div>
   <p class="empty" id="empty" hidden></p>
