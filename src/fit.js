@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import { surface } from './learn/grade.js';
 import { edges } from './region.js';
+import { inWords, trace } from './trace.js';
 
 const GOOD = 0.88; // share of a line that must have ink under it
 const NEAR = 0.15; // mm to either side of an edge, to see whether there is a step
@@ -68,9 +69,10 @@ export function fit(spec, picture, near = null, many = 0) {
   const ok = 2, result = ([value, corners]) => { const m = mapping(corners); return { score: value, corners, map: ([x, y]) => m(x / half[0], y / half[1]), lines: lines.map((l) => ({ ...l, share: l.points.filter(([x, y]) => at(m(x / half[0], y / half[1])) <= ok).length / l.points.length })) }; };
   if (many) return done.map(result); return done.length ? result(done[0]) : { score: 0, corners: [], map: () => [0, 0], lines: [] };
 }
+const scale = (half) => { const pad = Math.max(...half) * 0.28; return { pad, k: 1180 / (2 * Math.max(...half) + 2 * pad) }; }; // mm around the part, pixels per mm
 /** The plan view straightened with the part's lines on it (green where there is ink, red where there is none) and rulers in mm around it. */
 export async function rectified(file, picture, result, spec, to) {
-  const half = spec.base.shape === 'box' ? [spec.base.length / 2, spec.base.width / 2] : [spec.base.diameter / 2, spec.base.diameter / 2], pad = Math.max(...half) * 0.28, k = 1180 / (2 * Math.max(...half) + 2 * pad), W = Math.round((2 * half[0] + 2 * pad) * k), H = Math.round((2 * half[1] + 2 * pad) * k), X = (x) => (x + half[0] + pad) * k, Y = (y) => (half[1] + pad - y) * k;
+  const half = spec.base.shape === 'box' ? [spec.base.length / 2, spec.base.width / 2] : [spec.base.diameter / 2, spec.base.diameter / 2], { pad, k } = scale(half), W = Math.round((2 * half[0] + 2 * pad) * k), H = Math.round((2 * half[1] + 2 * pad) * k), X = (x) => (x + half[0] + pad) * k, Y = (y) => (half[1] + pad - y) * k;
   const { data, info } = await sharp(file).removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true }), out = Buffer.alloc(W * H * 3, 255), sx = info.width / picture.w, sy = info.height / picture.h;
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const [px, py] = result.map([(i + 0.5) / k - half[0] - pad, half[1] + pad - (j + 0.5) / k]), u = px * sx - 0.5, v = py * sy - 0.5, a = Math.floor(u), b = Math.floor(v); if (a < 0 || b < 0 || a + 1 >= info.width || b + 1 >= info.height) continue; const fu = u - a, fv = v - b; for (let c = 0; c < 3; c++) { const q = (x, y) => data[(y * info.width + x) * info.channels + c]; out[(j * W + i) * 3 + c] = (q(a, b) * (1 - fu) + q(a + 1, b) * fu) * (1 - fv) + (q(a, b + 1) * (1 - fu) + q(a + 1, b + 1) * fu) * fv; } }
   const marks = []; for (const [h, along] of [[half[0], true], [half[1], false]]) for (let v = -Math.floor(h / 5) * 5; v <= h; v += 5) { const big = v % 10 === 0; marks.push(along ? `<path d="M${X(v)} ${H}v${big ? -16 : -9}M${X(v)} 0v${big ? 16 : 9}" stroke="#c0c" stroke-width="1.5"/>${big ? `<text x="${X(v)}" y="${H - 20}" text-anchor="middle">${v}</text><text x="${X(v)}" y="34" text-anchor="middle">${v}</text>` : ''}` : `<path d="M0 ${Y(v)}h${big ? 16 : 9}M${W} ${Y(v)}h${big ? -16 : -9}" stroke="#c0c" stroke-width="1.5"/>${big ? `<text x="20" y="${Y(v) + 6}">${v}</text><text x="${W - 20}" y="${Y(v) + 6}" text-anchor="end">${v}</text>` : ''}`); }
@@ -94,7 +96,8 @@ export async function ruled(file, { length, width }, to) {
   // A rectangle of dimension lines has a gap somewhere or is drawn thinner. One line of the part may still stand in for its edge when the corners are cut: then the larger rectangle is meant.
   if (!all.length || weakest(all[0]) < 0.93) return false; const area = ({ corners: q }) => Math.abs(q.reduce((s, p, i) => s + p[0] * q[(i + 1) % 4][1] - p[1] * q[(i + 1) % 4][0], 0)) / 2, around = (r) => r.corners.every(([x, y], i) => { const [u, v] = all[0].corners[i], left = i === 0 || i === 3, low = i < 2; return (left ? x < u + 5 : x > u - 5) && (low ? y > v - 5 : y < v + 5); });
   const result = all.filter(around).sort((a, b) => area(b) - area(a))[0], other = all.find((r) => !around(r) && weakest(r) > 0.93 && area(r) > area(result)); if (other) return false; const { corners: q } = result, at = ([x, y]) => [x / picture.w, y / picture.h];
-  await writeFile(`${file}.json`, JSON.stringify({ from: at(q[3]), to: at(q[1]), off: 0.03 })); await rectified(file, picture, result, spec, to); return true; // the next check need not search again
+  await rectified(file, picture, { ...result, lines: [] }, spec, to); const half = [length / 2, width / 2], { pad, k } = scale(half), { data, info } = await sharp(await readFile(to)).greyscale().raw().toBuffer({ resolveWithObject: true }), measured = inWords(trace({ data, w: info.width, h: info.height, k, cx: (half[0] + pad) * k, cy: (half[1] + pad) * k }, half));
+  await writeFile(`${file}.json`, JSON.stringify({ from: at(q[3]), to: at(q[1]), off: 0.03, measured })); await rectified(file, picture, result, spec, to); return true; // the next check need not search for the part again
 }
 /** The photograph with the part's lines on it: green where there is ink, red where there is none. */
 export async function overlay(file, picture, result, to) {
