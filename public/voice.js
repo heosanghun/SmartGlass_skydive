@@ -6,6 +6,7 @@ class AppRecognition { start() { current = this; app.listen(++turn); } stop() { 
 window.skydiveEvent = (id, type, value) => {
   if (type === 'spoken') return spoken?.();
   if (type === 'mic') { if ($('mic')) $('mic').textContent = value; return; }
+  if (type === 'level') { const m = $('level'); if (m) { m.hidden = !always && !listening; m.value = +value; } return; }
   const r = current; if (!r || id !== turn) return;
   if (type === 'start') r.onstart?.(); else if (type === 'speech') r.onspeechstart?.(); else if (type === 'text') r.onresult?.({ results: [[{ transcript: value }]] }); else if (type === 'error') r.onerror?.({ error: value });
   else if (type === 'end') { current = null; r.onend?.(); }

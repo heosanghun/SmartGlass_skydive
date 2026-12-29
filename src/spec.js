@@ -21,7 +21,7 @@ export const specSchema = obj({
 
 // What a voice command may do to the tablet picture. It never touches the part or its approval.
 export const VIEWS = ['spin', 'stop', 'front', 'back', 'left', 'right', 'top', 'bottom', 'iso', 'zoom_in', 'zoom_out', 'model', 'drawing',
-  'simulate', 'gcode', 'pause', 'resume', 'restart', 'faster', 'slower', 'finish', 'example'];
+  'simulate', 'gcode', 'pause', 'resume', 'restart', 'faster', 'slower', 'finish', 'example', 'turn_over', 'sound_up', 'sound_down', 'sound_on', 'sound_off'];
 
 export const replySchema = obj({
   action: { type: 'string', enum: ['design', 'view', 'question', 'refuse'] },

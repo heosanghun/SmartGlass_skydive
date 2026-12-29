@@ -13,7 +13,8 @@ const S_MAX = 10000, SAFE = 30, NEAR = 2, SIDE = 3, TOP = 1, GRIP = 8, BELOW = 0
 const num = (v) => { const s = (Math.round(v * 1000) / 1000 || 0).toFixed(3).replace(/0+$/, ''); return s; }; // FANUC wants the decimal point
 const fit = (limit) => ENDMILLS.filter((d) => d <= limit + 1e-9).at(-1);
 
-export function makeProgram(spec, { number = 1 } = {}) {
+/** side 2: the part is turned over about the Y axis (X changes sign) and what the vise held is taken off. Z0 is then the finished bottom. */
+export function makeProgram(spec, { number = 1, side = 1 } = {}) {
   const { base, holes, pockets, cavities = [], corners, material } = spec, cut = CUT[material], H = base.height;
   const box = base.shape === 'box', warnings = [], tools = [], tasks = [], lines = [], ops = [], cones = [];
   const L = box ? base.length : base.diameter, W = box ? base.width : base.diameter;
@@ -82,6 +83,8 @@ export function makeProgram(spec, { number = 1 } = {}) {
     line({ x: X(-1) + k, y: Y(1) }, f); corner({ x: X(-1), y: Y(1) - k }, { x: X(-1) + k, y: Y(1) - k });
     line({ x: X(-1), y: c.y }, f);
   }
+
+  if (side === 2) return second();
 
   // --- facing ---
   const face = tool('face', 50, TOP);
@@ -251,13 +254,31 @@ export function makeProgram(spec, { number = 1 } = {}) {
     });
   }
 
+  return program();
+
+  // --- second side: face off the slab that was in the vise ---
+  function second() {
+    const t = tool('face', 50, GRIP), n = Math.ceil(stock.width / (0.7 * t.d)), far = stock.length / 2 + t.d / 2 + 5, FINE = 0.3;
+    const layer = (z, feed, s0) => { for (let i = 0; i < n; i++) {
+      const y = -stock.width / 2 + ((i + 0.5) * stock.width) / n, s = (i + s0) % 2 ? 1 : -1;
+      if (!i) { rapid({ x: s * far, y }); rapid({ z: Math.min(SAFE, z + NEAR + 2) }); line({ z }, feed); } else line({ y }, feed);
+      line({ x: -s * far }, feed);
+    } rapid({ z: SAFE }); };
+    task(0, t, '바닥면 황삭', () => levels(GRIP, FINE, 2).forEach((z) => layer(z, t.feed, 0)));
+    task(1, t, '바닥면 정삭', () => layer(0, t.feed * 0.6, 0));
+    warnings.push('좌우로 뒤집어 물리고, 평행블록에서 두께만큼 올라온 곳을 Z0으로 잡으세요.', '1차에서 다듬은 옆면을 물게 됩니다. 자국이 나지 않게 보호판을 대고 약하게 조이세요.');
+    if (cavities.length || pockets.length) warnings.push('파낸 면이 아래로 갑니다. 얇은 벽이 눌리지 않는지 확인하세요.');
+    stock.top = GRIP; stock.bottom = -H; return program();
+  }
+
   // --- program ---
+  function program() {
   tasks.sort((a, b) => a.phase - b.phase);
   const used = []; for (const k of tasks) if (!used.includes(k.t)) used.push(k.t);
   used.forEach((t, i) => { t.n = i + 1; });
-  out('%'); out(`O${String(1000 + (number % 9000)).padStart(4, '0')} (SMARTGLASS PART ${number})`);
+  out('%'); const file = `O${(side === 2 ? 5000 : 1000) + (number % 4000)}`; out(`${file} (SMARTGLASS PART ${number}${side === 2 ? ' SIDE 2' : ''})`); if (side === 2) out('(TURN THE PART OVER ABOUT Y - Z0 IS THE FINISHED BOTTOM)');
   out('(SIMULATION ONLY - NOT PROVEN ON A MACHINE)');
-  out(`(${material} STOCK ${box ? `${num(stock.length)} X ${num(stock.width)}` : `DIA ${num(stock.length)}`} X ${num(H + TOP + GRIP)})`);
+  out(`(${material} STOCK ${box ? `${num(stock.length)} X ${num(stock.width)}` : `DIA ${num(stock.length)}`} X ${num(side === 2 ? H + GRIP : H + TOP + GRIP)})`);
   for (const t of used) out(`(T${t.n} ${CODE[t.type]} D${num(t.d)})`);
   out('G21 G17 G40 G49 G80 G90'); out('G91 G28 Z0.'); out('G90 G54');
   let now = null;
@@ -271,7 +292,8 @@ export function makeProgram(spec, { number = 1 } = {}) {
     k.run();
   }
   out('M9'); out('M5'); out('G91 G28 Z0.'); out('G28 Y0.'); out('G90'); out('M30'); out('%');
-  warnings.push(`바닥 ${GRIP}mm는 바이스에 물린 자리라 남습니다. 뒤집어서 한 번 더 깎아야 합니다.`);
-  return { gcode: lines.join('\n') + '\n', ops, stock, height: H, material, cones, warnings: [...new Set(warnings)],
+  if (side === 1) warnings.push(`바닥 ${GRIP}mm는 바이스에 물린 자리라 남습니다. 2차 뒤집기에서 깎습니다.`);
+  return { side, file, gcode: lines.join('\n') + '\n', ops, stock, ...(side === 2 && { vise: { top: -Math.max(Math.min(3, H / 2), H - 15), length: L, width: W } }), height: H, material, cones, warnings: [...new Set(warnings)],
     tools: used.map(({ n, type, d, flutes, rpm, feed, reach, name }) => ({ n, type, d, flutes, rpm, feed, name, stick: Math.max(reach + 6, 3 * d, 22) })) };
+  }
 }

@@ -7,7 +7,7 @@ import { makeProgram } from '../src/cam.js';
 import { buildPart } from '../src/cad.js';
 import { validateSpec } from '../src/spec.js';
 import { readProgram, toolTable } from '../public/gcode.js';
-import { Stock, heightsFromStl, compare } from '../public/cutsim.js';
+import { Stock, heightsFromStl, compare, turnedDesign } from '../public/cutsim.js';
 import { plate, flange } from './fixtures.js';
 
 const exam = JSON.parse(await readFile(new URL('../examples/milling-7.json', import.meta.url), 'utf8'));
@@ -43,3 +43,14 @@ test('the comparison notices a wrong cut', async () => {
   grid.h.fill(0); grid.cut({ type: 'end', d: 10 }, { x: 0, y: 0, z: 5 }, { x: 0, y: 0, z: -2 });
   assert.ok(Math.abs(compare(grid, target, p.height).overcut - 2) < 1e-3);
 });
+for (const [name, spec] of Object.entries({ exam, plate, flange })) {
+  test(`${name}: turned over, the second program leaves exactly the finished part`, async () => {
+    const run = (p, grid) => { const prog = readProgram(p.gcode), tools = toolTable(p.tools, prog.moves); let rapid = 0; for (const m of prog.moves) if (m.kind !== 'change' && m.tool) { const v = grid.cut(tools.get(m.tool), { x: m.x0, y: m.y0, z: m.z0 }, { x: m.x1, y: m.y1, z: m.z1 }); if (m.kind === 'rapid') rapid += v; } assert.ok(rapid < 0.01, `rapid ${rapid}`); return grid; };
+    const p = makeProgram(spec), q = makeProgram(spec, { side: 2 }), first = run(p, new Stock(p.stock, 120_000)), grid = new Stock(q.stock, 120_000); assert.equal(grid.nx, first.nx);
+    grid.turnOver({ first, height: p.height }); run(q, grid);
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sky-')); await buildPart(spec, dir); const stl = await readFile(path.join(dir, 'part.stl')), top = heightsFromStl(stl.buffer.slice(stl.byteOffset, stl.byteOffset + stl.byteLength), first, p.height);
+    const c = compare(grid, turnedDesign(top, grid, p.height), p.height); assert.ok(c.overcut < 0.05 && c.leftover < 0.05, JSON.stringify(c));
+    const slab = (p.stock.length * p.stock.width * 8 * (spec.base.shape === 'box' ? 1 : Math.PI / 4)); assert.ok(grid.removed > slab * 0.9 && grid.removed < slab * 1.01, `${grid.removed} of ${slab}`);
+    const again = Float32Array.from(grid.h); grid.reset(); assert.equal(Math.max(...grid.h.subarray(0, 60_000)), 8); run(q, grid); assert.deepEqual(grid.h, again);
+  });
+}

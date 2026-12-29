@@ -102,12 +102,12 @@ Guild가 도면에서 만든 밀링 프로그램을 `/machine`에서 봅니다. 
 
 지금 되는 것: 음성 지시, FreeCAD 부품 생성, 태블릿 3D와 3면도, 승인 기록, G코드 생성, 가상 MCT 가공과 도면 비교, 다른 PC에서 보기.
 
-아직 없는 것: 실제 기계 전송(일부러 뺌), 말로 만든 도면의 뒤집기 가공(Guild 작업은 세팅별로 볼 수 있음), Mastercam 연결, 글라스 마이크와 카메라 입력, 전문가 노하우 기록.
+아직 없는 것: 실제 기계 전송(일부러 뺌), Mastercam 연결, 글라스 마이크와 카메라 입력, 전문가 노하우 기록.
 
 다른 컴퓨터에서 시작할 때:
 
 1. `git clone` 후 `npm ci`
-2. FreeCAD 1.1을 설치하고 `FREECAD_PYTHON`에 `import FreeCAD`가 되는 파이썬 경로를 지정합니다. 리눅스에서는 FreeCAD 없이 화면과 Guild 작업 보기만 시험했습니다(FreeCAD가 필요한 시험 10개는 실패합니다).
+2. FreeCAD 1.1을 설치하고 `FREECAD_PYTHON`에 `import FreeCAD`가 되는 파이썬 경로를 지정합니다. 리눅스에서는 FreeCAD 없이 화면과 Guild 작업 보기만 시험했습니다(FreeCAD가 필요한 시험은 실패합니다).
 3. `claude auth login`
 4. `npm test`가 모두 통과하는지 본 뒤 `npm start`
 
