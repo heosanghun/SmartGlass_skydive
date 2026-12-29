@@ -22,7 +22,7 @@ test('labels never cover each other and stay between the edges', () => {
 });
 test('every icon a page or script asks for is in the set, and every element a script looks up is in its page', () => {
   const icons = new Set([...read('../public/icons.svg').matchAll(/symbol id="(\w+)"/g)].map((m) => m[1]));
-  for (const f of ['tablet', 'app', 'machine', 'learn', 'voice']) {
+  for (const f of ['tablet', 'app', 'machine', 'learn', 'voice', 'notes']) {
     const html = read(`../public/${f}.html`), js = read(`../public/${f}.js`); for (const [, i] of (html + js).matchAll(/icons\.svg#(\w+)/g)) assert.ok(icons.has(i), `${f}: ${i}`);
     for (const [, id] of js.matchAll(/\$\('([\w]+)'\)/g)) { if (f === 'voice' && ['mic', 'level'].includes(id)) continue; assert.ok(html.includes(`id="${id}"`), `${f}.html has no ${id}`); }
   }

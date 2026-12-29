@@ -40,12 +40,15 @@ final class Photos {
     private static final Pattern TAKEN = Pattern.compile("(20\\d{6})[-_](\\d{6})");
     interface Server { String base(); }
 
-    private final ContentResolver files; private final SharedPreferences prefs; private final Server server;
+    /** Turns 16 kHz mono sound into text and calls back with it, or with null when that failed. */
+    interface Writer { void write(byte[] pcm, java.util.function.Consumer<String> result); }
+
+    private final Writer writer; private final ContentResolver files; private final SharedPreferences prefs; private final Server server;
     private final HandlerThread thread = new HandlerThread("photos"); private final Handler worker; private final ContentObserver observer;
     private final Runnable scan = this::scan;
 
-    Photos(Context context, Server server) {
-        this.server = server; files = context.getContentResolver(); prefs = context.getSharedPreferences("photos", Context.MODE_PRIVATE);
+    Photos(Context context, Server server, Writer writer) {
+        this.server = server; this.writer = writer; files = context.getContentResolver(); prefs = context.getSharedPreferences("photos", Context.MODE_PRIVATE);
         if (!prefs.contains("since")) prefs.edit().putLong("since", System.currentTimeMillis()).apply();
         thread.start(); worker = new Handler(thread.getLooper());
         observer = new ContentObserver(worker) { @Override public void onChange(boolean self) { soon(1500); } };
@@ -70,7 +73,7 @@ final class Photos {
             }
         } catch (SecurityException e) { Log.w(Ears.TAG, "photos not allowed"); return; }
         for (Item i : items) {
-            try { send(base, i); sent.add(i.id); prefs.edit().putStringSet("sent", new HashSet<>(sent)).apply(); Log.i(Ears.TAG, "sent " + i.id); }
+            try { send(base, i); sent.add(i.id); prefs.edit().putStringSet("sent", new HashSet<>(sent)).apply(); Log.i(Ears.TAG, "sent " + i.id); if (i.video) speech(base, i); }
             catch (Exception e) { Log.w(Ears.TAG, "not sent " + i.id + ": " + e); soon(10_000); return; } // still being written, or the laptop is away
         }
     }
@@ -88,6 +91,15 @@ final class Photos {
         SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US); iso.setTimeZone(TimeZone.getTimeZone("UTC"));
         byte[] body = new JSONObject().put("id", i.id).put("kind", i.video ? "video" : "photo").put("at", iso.format(new Date(i.at))).toString().getBytes("UTF-8");
         request("POST", base + "/api/media", "application/json", body.length, out -> out.write(body));
+    }
+    /** The words in a video follow after the pictures: a failure here never holds up the next photo. */
+    private void speech(String base, Item i) {
+        try {
+            byte[] pcm; try (var fd = files.openFileDescriptor(i.uri, "r")) { pcm = Sound.of(fd.getFileDescriptor()); }
+            var done = new java.util.concurrent.CompletableFuture<String>(); if (pcm == null) done.complete(""); else writer.write(pcm, done::complete);
+            String text = done.get(pcm == null ? 1 : pcm.length / 32_000 + 60, java.util.concurrent.TimeUnit.SECONDS); byte[] body = new JSONObject().put("text", text == null ? JSONObject.NULL : text).toString().getBytes("UTF-8");
+            request("POST", base + "/api/media/" + i.id + "/speech", "application/json", body.length, out -> out.write(body));
+        } catch (Exception e) { Log.w(Ears.TAG, "speech of " + i.id + ": " + e); }
     }
     private interface Body { void to(OutputStream out) throws IOException; }
     private static void request(String method, String url, String type, long length, Body body) throws IOException {

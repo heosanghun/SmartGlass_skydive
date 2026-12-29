@@ -10,6 +10,7 @@ import { makeProgram } from './cam.js';
 import { interpret as realInterpret } from './interpret.js';
 import { createLearner } from './learn/loop.js';
 import { examine as realExamine, hasOriginal, lookFiles, MEDIA_PATH, receive } from './media.js';
+import { mend, noteOf, notesText, wantsNotes } from './notes.js';
 import { quick } from './quick.js';
 import { readTwice } from './read.js';
 import { validateSpec, VIEWS } from './spec.js';
@@ -17,7 +18,7 @@ import { validateSpec, VIEWS } from './spec.js';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.json': 'application/json', '.stl': 'model/stl', '.step': 'application/step' };
 const CSP = "default-src 'self'; script-src 'self' 'sha256-IMPORTMAP'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
-const PAGES = { '/': 'tablet.html', '/machine': 'machine.html', '/voice': 'voice.html', '/app': 'app.html', '/learn': 'learn.html' };
+const PAGES = { '/': 'tablet.html', '/machine': 'machine.html', '/voice': 'voice.html', '/app': 'app.html', '/learn': 'learn.html', '/notes': 'notes.html' };
 const ABOUT_PHOTO = /사진|영상|동영상|찍은|찍었|촬영|이\s?도면|보이는|이거|이것|이대로/, PHOTO_MS = 60 * 60_000;
 /** "이 도면 만들어 줘" and nothing else: then a drawing that was read ahead is the whole answer. "이거 만들어 줘" may mean the part on the screen, so it does not count. */
 const MAKE = /^(?=.*(?:[이그]도면|사진|찍은))(?:자|음|어|네|좋아|그럼|이제|클로드야?)*(?:방금|지금)?(?:내가|제가)?(?:찍은|보낸)?[이그]?(?:도면|사진|거|것)(?:속|에있는|에나온)?(?:도면|부품)?(?:그?대로|[이과]랑?똑같이|으로|로|을|를)?(?:똑같이|그대로)?(?:3d|쓰리디|입체)?(?:모델)?(?:으로|로|을|를)?좀?(?:만들어|그려|모델링해)(?:줘요?|주세요|주십시오|봐|보자)?$/i;
@@ -29,12 +30,12 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   let state = { revisions: [], current: 0, approved: null, log: [] };
   try { state = JSON.parse(await readFile(statePath, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   for (const r of state.revisions) r.spec.cavities ??= []; // drawings saved before free-form pockets existed
-  state.media ??= [];
+  state.media ??= []; state.notes ??= [];
   const mediaDir = path.join(dataDir, 'media'), looking = new Set(), reading = new Map(); let queue = Promise.resolve();
   let busy = null, look = { seq: 0, command: null }; // look: the last voice request about the tablet picture, not saved
   const listeners = new Set(); let learner = null, used = 0; // used: when somebody last worked with the system; learning waits for a quiet moment
   const revDir = (rev) => path.join(dataDir, `r${String(rev).padStart(4, '0')}`);
-  const view = () => ({ ...state, log: state.log.slice(-40), media: state.media.slice(-12), looking: looking.size, reading: reading.size, busy, look, learn: learner?.brief() ?? null });
+  const view = () => ({ ...state, log: state.log.slice(-40), media: state.media.slice(-12), notes: state.notes.length, looking: looking.size, reading: reading.size, busy, look, learn: learner?.brief() ?? null });
   const publish = () => { const msg = `data: ${JSON.stringify(view())}\n\n`; for (const r of listeners) r.write(msg); };
   let saving = Promise.resolve(); // one write at a time: photos and instructions finish independently
   const save = () => (saving = saving.catch(() => {}).then(async () => { await writeFile(`${statePath}.tmp`, JSON.stringify(state)); await rename(`${statePath}.tmp`, statePath); }));
@@ -83,8 +84,29 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     say('claude', reply, 'view'); return { ok: true, action: 'view', reply };
   }
 
+  /** Keeps what somebody said about the work, with the part on the screen. */
+  function keep(text, kind, media = null) {
+    const r = state.revisions.find((v) => v.rev === state.current); state.notes.push({ id: `n${Date.now().toString(36)}${(state.notes.length % 1000).toString(36)}`, at: new Date().toISOString(), text: text.slice(0, 4000), kind, rev: r?.rev ?? null, part: r?.spec.name ?? null, media }); state.notes = state.notes.slice(-2000);
+  }
+  async function changeNotes({ id, text, remove }) {
+    if (typeof remove === 'string') { const n = state.notes.length; state.notes = state.notes.filter((v) => v.id !== remove); if (state.notes.length === n) return [404, { error: '없는 기록입니다' }]; }
+    else {
+      const t = typeof text === 'string' ? text.trim() : ''; if (!t || t.length > 4000) return [400, { error: '내용이 비었거나 너무 깁니다' }];
+      if (id === undefined) keep(t, 'typed'); else { const n = state.notes.find((v) => v.id === id); if (!n) return [404, { error: '없는 기록입니다' }]; n.text = t; }
+    }
+    await save(); publish(); return [200, { ok: true }];
+  }
+  let noting = 0; // until then the next words are the remark itself
+  function noted(text) {
+    const waiting = Date.now() < noting; noting = 0; let t = noteOf(text), reply; if (waiting && !t) { if (/^\s*(?:취소|아니야?|됐어)/.test(text)) reply = '기록을 취소했습니다.'; else t = text; }
+    if (t === null && !reply) return null; const media = state.media.at(-1), fresh = media && Date.now() - Date.parse(media.at) < 10 * 60_000 ? media.id : null;
+    if (t === '') { noting = Date.now() + 60_000; reply = '말씀하세요. 다음 말을 그대로 기록합니다.'; } else if (!reply) { t = mend(t); keep(t, 'spoken', fresh); reply = `노하우로 기록했습니다. ${t}`; }
+    say('operator', text); say('claude', reply, 'note'); return { ok: true, action: 'note', reply };
+  }
+
   let photoAsked = false; // the last answer was a question about the photo: the reply to it ("7이요") needs the picture too
   async function command(text) {
+    const kept = noted(text); if (kept) { await finish(); return kept; }
     const plain = quick(text); if (plain) { say('operator', text); try { return show(plain.view, plain.reply); } catch (e) { say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message }; } finally { await finish(); } }
     if (looking.size && (onlyMake(text) || /사진|영상|찍은|찍었|촬영/.test(text))) { busy = '방금 찍은 사진을 먼저 보는 중'; publish(); await queue; } // otherwise the photo before it would be used
     const recent = state.log.slice(-4).map(({ who, text }) => ({ who, text })); // so a short answer to a question makes sense
@@ -92,7 +114,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     try {
       const shown = state.revisions.find((r) => r.rev === state.current), current = shown?.spec ?? null;
       const last = state.media.findLast((m) => m.note), fresh = last && Date.now() - Date.parse(last.at) < PHOTO_MS;
-      const photo = fresh ? { note: last.note, files: photoAsked || ABOUT_PHOTO.test(text) ? await lookFiles(mediaDir, last.id) : [] } : null;
+      const photo = fresh ? { note: last.speech ? { ...last.note, speech: last.speech } : last.note, files: photoAsked || ABOUT_PHOTO.test(text) ? await lookFiles(mediaDir, last.id) : [] } : null;
       const only = Boolean(photo?.files.length) && onlyMake(text); if (only && reading.has(last.id)) { busy = '도면의 치수를 읽는 중'; publish(); await reading.get(last.id); }
       if (photo?.files.length) photo.earlier = await earlierOf(last.id);
       const before = photo?.earlier; let answer = only && (before?.agreed || !before?.told) ? before : null; // told: answers given after the last reading, which it does not contain yet
@@ -101,7 +123,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
         const told = [...(before?.told ?? []), ...(photoAsked && !only ? [text] : [])], made = answer.action === 'design' || answer.action === 'question';
         if (made && (only || (before && photoAsked))) await writeFile(earlierPath(last.id), JSON.stringify({ ...(only || answer.action === 'question' ? answer : before), ...(told.length && { told }) })); // a part made from an answer may hold other wishes too: it does not become the reading of the drawing
       }
-      answer ??= await interpret(text, current, recent, photo, learner?.lessons() ?? []); photoAsked = Boolean(photo?.files.length) && answer.action === 'question';
+      answer ??= await interpret(text, current, recent, photo, learner?.lessons() ?? [], undefined, wantsNotes(text) ? state.notes.slice(-60) : []); photoAsked = Boolean(photo?.files.length) && answer.action === 'question';
       if (answer.action === 'view' && answer.view === 'example') return await example();
       if (answer.action === 'view' && VIEWS.includes(answer.view)) return show(answer.view, answer.reply);
       if (answer.action !== 'design') { say('claude', answer.reply, answer.action); return { ok: true, action: answer.action, reply: answer.reply }; }
@@ -135,6 +157,14 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   }
 
   for (const m of state.media.filter((v) => !v.note && !v.error)) addMedia(m).catch(console.error); // the server stopped while looking at these
+
+  /** What was said in a video, written down by the tablet. text null: it could not be. */
+  async function addSpeech(id, { text }) {
+    const m = state.media.find((v) => v.id === id && v.kind === 'video'); if (!m) return [404, { error: '없는 영상입니다' }]; if (m.speech !== undefined) return [200, { ok: true, known: true }];
+    if (text !== null && typeof text !== 'string') return [400, { error: '잘못된 요청입니다' }];
+    m.speech = text === null ? null : mend(text.trim()).slice(0, 4000); if (m.speech) { keep(m.speech, 'video', id); say('claude', `영상 속 말을 노하우에 적었습니다. ${m.speech.slice(0, 80)}${m.speech.length > 80 ? '…' : ''}`, 'note'); }
+    await save(); publish(); return [200, { ok: true }];
+  }
 
   async function approve(rev) {
     if (rev !== state.current || !state.revisions.length) return [409, { error: '화면의 도면이 최신이 아닙니다. 다시 확인해 주세요.' }];
@@ -174,6 +204,8 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
         if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'json only' });
         let input;
         try { input = await body(req); } catch { return json(res, 400, { error: '잘못된 요청입니다' }); }
+        const spoken = /^\/api\/media\/([A-Za-z0-9][A-Za-z0-9_-]{0,79})\/speech$/.exec(pathname); if (spoken) return json(res, ...(await addSpeech(spoken[1], input)));
+        if (pathname === '/api/notes') return json(res, ...(await changeNotes(input)));
         if (pathname === '/api/media') return json(res, ...(await addMedia(input)));
         if (pathname === '/api/learn' && learner) { if (typeof input.on === 'boolean') await learner.turn(input.on); if (typeof input.forget === 'string') await learner.forget(input.forget); return json(res, 200, { ok: true }); }
         if (pathname === '/api/result' && learner) { const r = state.revisions.some((v) => v.rev === input.rev) ? await learner.result(input) : null; return r ? json(res, 200, r) : json(res, 400, { error: '도면 번호나 치수를 다시 확인해 주세요' }); }
@@ -195,6 +227,8 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       }
       if (req.method !== 'GET') return json(res, 405, { error: 'method' });
       if (pathname === '/api/state') return json(res, 200, view());
+      if (pathname === '/api/notes') return json(res, 200, state.notes);
+      if (pathname === '/notes.txt') { res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'attachment; filename="notes.txt"', 'cache-control': 'no-store' }); return res.end(`\uFEFF${notesText(state.notes)}`); }
       if (pathname === '/api/learn') return learner ? json(res, 200, learner.view()) : json(res, 404, { error: 'not found' });
       if (pathname === '/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
@@ -218,7 +252,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
         const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
         return sendFile(res, path.join(ROOT, 'public', PAGES[pathname]), { 'content-security-policy': CSP.replace('IMPORTMAP', createHash('sha256').update(map).digest('base64')) });
       }
-      const asset = /^\/((?:tablet|voice|app|live|wake|learn|gcode|cutsim|callouts|machine(?:-model|-sound)?)\.js|(?:style|machine)\.css|icons\.svg)$/.exec(pathname);
+      const asset = /^\/((?:tablet|voice|app|live|wake|learn|notes|gcode|cutsim|callouts|machine(?:-model|-sound)?)\.js|(?:style|machine)\.css|icons\.svg)$/.exec(pathname);
       if (asset) return sendFile(res, path.join(ROOT, 'public', asset[1]));
       return json(res, 404, { error: 'not found' });
     } catch (e) {

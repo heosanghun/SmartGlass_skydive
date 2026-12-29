@@ -67,12 +67,15 @@ public class MainActivity extends Activity {
         if (ask.isEmpty()) begin(); else requestPermissions(ask.toArray(new String[0]), 1);
     }
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) { begin(); }
-    private void begin() { if (photos == null) photos = new Photos(this, () -> base); away(); }
+    private void begin() { if (photos == null) photos = new Photos(this, () -> base, (pcm, result) -> main.post(() -> ears.transcribe(pcm, result))); away(); }
     private boolean debuggable() { return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0; }
 
     /** adb shell am start -n kr.smartglass.skydive/.MainActivity --es server https://... : the address used when the laptop is not joined by adb. */
     private void settings(Intent i) {
         String server = i.getStringExtra("server"); if (server != null && server.matches("https://[A-Za-z0-9.-]+")) prefs.edit().putString("server", server).apply();
+        String film = i.getStringExtra("film"); if (film != null && debuggable() && ears != null && film.matches("[a-z0-9]+\\.(mp4|m4a)")) new Thread(() -> { // tries the reading of a video without sending anything
+            try (java.io.FileInputStream in = new java.io.FileInputStream(new File(getExternalFilesDir(null), film))) { byte[] b = Sound.of(in.getFD()); android.util.Log.i(Ears.TAG, "film " + (b == null ? "without sound" : b.length / 32_000 + " s")); if (b != null) main.post(() -> ears.transcribe(b, t -> android.util.Log.i(Ears.TAG, "film said: " + t))); } catch (Exception e) { android.util.Log.w(Ears.TAG, "film", e); }
+        }).start();
         String pcm = i.getStringExtra("test"); if (pcm != null && debuggable() && pcm.matches("[a-z0-9]+\\.pcm")) try { test = Files.readAllBytes(new File(getExternalFilesDir(null), pcm).toPath()); } catch (Exception ignored) { test = null; }
     }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); settings(i); }
@@ -84,7 +87,7 @@ public class MainActivity extends Activity {
 
     /** Looks for the laptop until it answers, then opens the page. */
     private void away() {
-        base = null; web.loadData("<meta name=viewport content='width=device-width'><body style='background:#12161a;color:#eef2f4;font:20px sans-serif;display:grid;place-content:center;height:90vh;text-align:center'>노트북을 찾는 중입니다.<br>노트북이 켜져 있고 서버가 실행 중인지 확인해 주세요.", "text/html; charset=utf-8", null); find();
+        base = null; web.loadData("<meta name=viewport content='width=device-width'><body style='background:#16181a;color:#f2f3f1;font:20px sans-serif;display:grid;place-content:center;height:90vh;text-align:center'>노트북을 찾는 중입니다.<br>노트북이 켜져 있고 서버가 실행 중인지 확인해 주세요.", "text/html; charset=utf-8", null); find();
     }
     private void find() {
         new Thread(() -> {

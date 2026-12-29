@@ -60,6 +60,7 @@ function spin(on) {
 }
 function look(command) {
   if (command.startsWith('sound_')) { if (command === 'sound_up' || command === 'sound_down') new MachineSound().change(command === 'sound_up' ? 1 : -1); return; } // heard the next time the machine runs
+  if (command === 'learn' || command === 'notes') return location.assign(`/${command}`);
   if (command === 'turn_over') return location.assign('/machine#2');
   if (['simulate', 'gcode', 'resume', 'restart', 'finish'].includes(command)) return location.assign('/machine');
   if (command === 'drawing') { spin(false); return mode(true); }
@@ -146,6 +147,7 @@ async function post(url, data) {
     const out = await res.json(); if (!res.ok) throw new Error(out.error); return out;
   } catch (e) { $('note').textContent = e.message; $('note').className = 'note error'; return null; }
 }
+addEventListener('load', () => { const c = location.hash.slice(1); if (c && c !== 'drawing') setTimeout(() => { if (shown) look(c); }, 1200); history.replaceState(null, '', location.pathname); }); // sent here by voice from a page without the part
 live(render, () => { tell('error', '노트북과 연결이 끊겼습니다. 다시 연결하는 중'); $('approve').disabled = true; });
 
 const mode = (two) => { $('drawing').hidden = !two; renderer.domElement.style.visibility = $('lines').style.visibility = $('labels').style.visibility = two ? 'hidden' : ''; $('show2d').setAttribute('aria-pressed', two); $('show3d').setAttribute('aria-pressed', !two); };

@@ -73,7 +73,7 @@ final class Ears {
     }
     private void release() { audio.clearCommunicationDevice(); audio.setMode(AudioManager.MODE_NORMAL); }
     void close() {
-        main.removeCallbacks(idle); wanted = false; Thread t = reader; reader = null; if (t != null) t.interrupt();
+        waiting = 0; main.removeCallbacks(idle); wanted = false; Thread t = reader; reader = null; if (t != null) t.interrupt();
         synchronized (kept) { kept.clear(); } if (glasses) release(); glasses = false;
     }
     private void reopen() { Thread t = reader; reader = null; if (t != null) t.interrupt(); open(); }
@@ -108,9 +108,48 @@ final class Ears {
     /** Loudness 0 to 100: silence of a quiet room (-54 dB) to a voice close by (-6 dB). */
     private static int level(int peak) { return (int) Math.max(0, Math.min(100, (20 * Math.log10(Math.max(1, peak) / 32768.0) + 54) / 48 * 100)); }
 
+    // ---------- what is said in a video ----------
+    private boolean writing; private int waiting = 0; private static final int FAST = 2; // a recording is given to the recogniser at twice the pace of speech
+    /** Turns a recording (16 kHz mono) into text. Listening to people waits until it is done. result: null when it could not be read. */
+    void transcribe(byte[] pcm, java.util.function.Consumer<String> result) { abort(); writing = true; main.postDelayed(() -> transcribe(pcm, result, 0), 600); } // the service needs a moment after the last session
+    private void transcribe(byte[] pcm, java.util.function.Consumer<String> result, int tried) {
+        synchronized (kept) { kept.clear(); } events.on(0, "mic", "영상 속 말을 글로 바꾸는 중"); StringBuilder all = new StringBuilder();
+        SpeechRecognizer r = SpeechRecognizer.createSpeechRecognizer(context); boolean[] over = { false }; Runnable[] late = { null };
+        java.util.function.Consumer<Boolean> end = ok -> {
+            if (over[0]) return; over[0] = true; main.removeCallbacks(late[0]); r.destroy(); writing = false; events.on(0, "mic", glasses ? "글라스 마이크" : "태블릿 마이크"); Log.i(TAG, "recording: " + all.length() + " letters");
+            result.accept(ok || all.length() > 0 ? all.toString().trim() : null); int id = waiting; waiting = 0; if (id != 0) main.postDelayed(() -> { if (id == session && wanted && !writing) listen(id); }, 600);
+        };
+        late[0] = () -> { Log.w(TAG, "recording: no answer"); end.accept(false); }; main.postDelayed(late[0], pcm.length / 32 / FAST + 20_000);
+        try {
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+            new Thread(() -> { try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) { for (int i = 0; i < pcm.length && !over[0]; i += CHUNK) { out.write(pcm, i, Math.min(CHUNK, pcm.length - i)); SystemClock.sleep(100 / FAST); } out.write(new byte[CHUNK * 15]); } catch (Exception ignored) { } }, "recording").start();
+            r.setRecognitionListener(new RecognitionListener() {
+                private void add(Bundle b) { ArrayList<String> t = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION); if (t != null && !t.isEmpty() && !t.get(0).isBlank()) all.append(all.length() > 0 ? "\n" : "").append(t.get(0).trim()); }
+                @Override public void onSegmentResults(Bundle b) { add(b); }
+                @Override public void onEndOfSegmentedSession() { end.accept(true); }
+                @Override public void onResults(Bundle b) { add(b); end.accept(true); }
+                @Override public void onError(int e) {
+                    Log.i(TAG, "recording: error " + e); if (over[0]) return;
+                    if (tried < 2 && all.length() == 0 && (e == SpeechRecognizer.ERROR_SERVER_DISCONNECTED || e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || e == SpeechRecognizer.ERROR_CLIENT)) { over[0] = true; main.removeCallbacks(late[0]); r.destroy(); main.postDelayed(() -> transcribe(pcm, result, tried + 1), 1500); return; }
+                    end.accept(e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT); }
+                @Override public void onReadyForSpeech(Bundle b) { } @Override public void onBeginningOfSpeech() { } @Override public void onRmsChanged(float v) { } @Override public void onBufferReceived(byte[] b) { } @Override public void onEndOfSpeech() { } @Override public void onPartialResults(Bundle b) { } @Override public void onEvent(int t, Bundle b) { }
+            });
+            r.startListening(request(pipe[0]).putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE));
+        } catch (Exception e) { Log.w(TAG, "recording", e); end.accept(false); }
+    }
+    /** Words of the trade that a general recogniser tends to mishear. */
+    private static final ArrayList<String> WORDS = new ArrayList<>(java.util.List.of("클로드", "부품", "도면", "삼면도", "시뮬레이션", "절삭유", "엔드밀", "볼엔드밀", "페이스밀", "센터드릴", "드릴", "탭", "리머", "포켓", "구멍", "관통", "자리파기", "카운터보어", "모따기", "황삭", "정삭", "이송", "주축", "회전수", "바이스", "평행블록", "소재", "두께", "외곽", "윤곽", "공차", "파이", "밀리", "지코드", "노하우", "자기개선", "뒤집기 가공"));
+    private static Intent request(ParcelFileDescriptor source) {
+        return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR").putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true).putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, WORDS)
+            .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, source).putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, RATE).putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1);
+    }
+
     void listen(int id) { listen(id, null); }
     /** test: 16 kHz mono PCM used in place of the microphone (debug builds only). */
     void listen(int id, byte[] test) {
+        if (writing) { waiting = id; session = id; wanted = true; return; }
         cancel(); session = id; wanted = true; loudest = 0; main.removeCallbacks(idle);
         final LinkedBlockingQueue<byte[]> f = new LinkedBlockingQueue<>();
         if (test == null) { open(); synchronized (kept) { f.addAll(kept); kept.clear(); feed = f; } }
@@ -121,11 +160,7 @@ final class Ears {
         try {
             ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
             new Thread(() -> { try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) { for (byte[] b; (b = f.take()) != END; ) out.write(b); } catch (Exception ignored) { /* the recogniser has finished */ } }, "to recogniser").start();
-            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR").putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L).putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0]).putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, RATE).putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1);
+            Intent i = request(pipe[0]).putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L).putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
             recognizer = SpeechRecognizer.createSpeechRecognizer(context);
             recognizer.setRecognitionListener(new Listener(id, f, pipe[0]));
             recognizer.startListening(i);
@@ -133,7 +168,7 @@ final class Ears {
     }
     /** The speaker says the sentence is over: the recogniser answers with what it has. */
     void stop() { LinkedBlockingQueue<byte[]> f = feed; feed = null; if (f != null) f.offer(END); }
-    void abort() { int id = session; boolean running = recognizer != null; cancel(); if (running) fail(id, "aborted"); }
+    void abort() { if (writing) { waiting = 0; return; } int id = session; boolean running = recognizer != null; cancel(); if (running) fail(id, "aborted"); }
     private void cancel() {
         stop(); SpeechRecognizer r = recognizer; recognizer = null; if (r != null) { r.cancel(); r.destroy(); }
         main.removeCallbacks(idle); main.postDelayed(idle, IDLE_MS); // nobody asks to listen again: let the microphone go

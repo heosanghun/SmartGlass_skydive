@@ -167,6 +167,7 @@ function view(name) {
 const SIDES = { front: [0, -1, 0.12], back: [0, 1, 0.5], left: [-1, 0, 0.12], right: [1, 0, 0.12], top: [0, -0.01, 1], bottom: [0, -1, 0.1] };
 function command(c) {
   if (c.startsWith('sound_')) { if (c === 'sound_up' || c === 'sound_down') sound.change(c === 'sound_up' ? 1 : -1); return void hear(c !== 'sound_off' && (c !== 'sound_down' || !!sound.on)); }
+  if (c === 'learn' || c === 'notes') return location.assign(`/${c}`);
   if (c === 'turn_over' || (c === 'simulate' && side === 2)) return void open(revShown, named, c === 'turn_over' ? 2 : 1);
   if (c === 'drawing') return location.assign('/#drawing'); if (c === 'model') return location.assign('/'); if (!job) return;
   if (c === 'simulate' || c === 'restart') { seek(0); setPlaying(true); } else if (c === 'gcode') { view('part'); if (!playing && !finished) setPlaying(true); } else if (c === 'pause') setPlaying(false); else if (c === 'resume') setPlaying(true);
