@@ -26,11 +26,14 @@ const withLessons = (lessons) => (lessons.length ? `${SYSTEM}\nLessons from chec
 const drawingSchema = { ...replySchema, required: ['working', ...replySchema.required], properties: { working: { type: 'string', maxLength: 4000 }, ...replySchema.properties } };
 const WORKING = `
 "working" comes first and is not shown to anyone. When a drawing is attached, list in it every dimension with the two edges or centres its extension lines start from (follow each extension line back to the part, one dimension line at a time, also in vertical chains with turned text). Then turn them into coordinates and check: partial sizes add up to the overall size, the shape drawn has about the proportions you computed, and each view agrees with the others. Correct what does not fit, and only then write the part.`;
-/** photo: { note, files } of the latest picture from the glasses; files is empty unless the instruction refers to it. */
+/** Added when the drawing was read before the instruction came. */
+const EARLIER = `
+"photo.earlier" is your own careful reading of the attached drawing, made before this instruction was known: its working, the part, and your question if something was missing. Start from it instead of listing every dimension again. In "working" write only what the instruction adds or changes, and what you now doubt; check that against the picture.`;
+/** photo: { note, files, earlier } of the latest picture from the glasses; files is empty unless the instruction refers to it; earlier: what this function answered when it read the drawing ahead. */
 export async function interpret(instruction, current, recent = [], photo = null, lessons = [], think = ask) {
-  const put = (more) => think({ system: withLessons(lessons) + (photo?.files?.length ? WORKING : ''), schema: photo?.files?.length ? drawingSchema : replySchema, ...(photo?.files?.length && { model: CAREFUL }), images: photo?.files ?? [], timeout: photo?.files?.length ? 300_000 : 90_000, text: JSON.stringify({ current, recent, ...(photo && { photo: photo.note }), instruction, ...more }) });
-  const { working, ...a } = await put(); tidy(a.spec); const problems = a.action === 'design' ? validateSpec(a.spec) : []; if (!problems.length) return a;
+  const put = (more) => think({ system: withLessons(lessons) + (photo?.files?.length ? WORKING + (photo.earlier ? EARLIER : '') : ''), schema: photo?.files?.length ? drawingSchema : replySchema, ...(photo?.files?.length && { model: CAREFUL }), images: photo?.files ?? [], timeout: photo?.files?.length ? 300_000 : 90_000, text: JSON.stringify({ current, recent, ...(photo && { photo: photo.files?.length && photo.earlier ? { ...photo.note, earlier: photo.earlier } : photo.note }), instruction, ...more }) });
+  const a = await put(); tidy(a.spec); const problems = a.action === 'design' ? validateSpec(a.spec) : []; if (!problems.length) return a;
   // One chance to repair a slip. What was asked for is not up for change: if that is the problem, it has to be said.
-  const { working: again, ...b } = await put({ rejected: { spec: a.spec, problems, note: 'Your part failed these checks. If you expressed it wrongly, correct it (a rounded shape can be a cavity outline with arcs). Never change a size or position the instruction or drawing gives; if that itself cannot be made, use action "question" and say why.' } });
+  const b = await put({ rejected: { spec: a.spec, problems, note: 'Your part failed these checks. If you expressed it wrongly, correct it (a rounded shape can be a cavity outline with arcs). Never change a size or position the instruction or drawing gives; if that itself cannot be made, use action "question" and say why.' } });
   tidy(b.spec); return { ...b, retried: true };
 }

@@ -17,6 +17,9 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const CSP = "default-src 'self'; script-src 'self' 'sha256-IMPORTMAP'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
 const PAGES = { '/': 'tablet.html', '/machine': 'machine.html', '/voice': 'voice.html', '/app': 'app.html', '/learn': 'learn.html' };
 const ABOUT_PHOTO = /사진|영상|동영상|찍은|찍었|촬영|이\s?도면|보이는|이거|이것|이대로/, PHOTO_MS = 60 * 60_000;
+/** "이 도면 만들어 줘" and nothing else: then a drawing that was read ahead is the whole answer. "이거 만들어 줘" may mean the part on the screen, so it does not count. */
+const MAKE = /^(?=.*(?:[이그]도면|사진|찍은))(?:자|음|어|네|좋아|그럼|이제|클로드야?)*(?:방금|지금)?(?:내가|제가)?(?:찍은|보낸)?[이그]?(?:도면|사진|거|것)(?:속|에있는|에나온)?(?:도면|부품)?(?:그?대로|[이과]랑?똑같이|으로|로|을|를)?(?:똑같이|그대로)?(?:3d|쓰리디|입체)?(?:모델)?(?:으로|로|을|를)?좀?(?:만들어|그려|모델링해)(?:줘요?|주세요|주십시오|봐|보자)?$/i;
+export const onlyMake = (text) => MAKE.test(text.replace(/[\s.,!?~"']/g, ''));
 
 export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, examine = realExamine, remote = null, learning = false } = {}) {
   await mkdir(dataDir, { recursive: true });
@@ -25,11 +28,11 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   try { state = JSON.parse(await readFile(statePath, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   for (const r of state.revisions) r.spec.cavities ??= []; // drawings saved before free-form pockets existed
   state.media ??= [];
-  const mediaDir = path.join(dataDir, 'media'), looking = new Set(); let queue = Promise.resolve();
+  const mediaDir = path.join(dataDir, 'media'), looking = new Set(), reading = new Map(); let queue = Promise.resolve();
   let busy = null, look = { seq: 0, command: null }; // look: the last voice request about the tablet picture, not saved
   const listeners = new Set(); let learner = null, used = 0; // used: when somebody last worked with the system; learning waits for a quiet moment
   const revDir = (rev) => path.join(dataDir, `r${String(rev).padStart(4, '0')}`);
-  const view = () => ({ ...state, log: state.log.slice(-40), media: state.media.slice(-12), looking: looking.size, busy, look, learn: learner?.brief() ?? null });
+  const view = () => ({ ...state, log: state.log.slice(-40), media: state.media.slice(-12), looking: looking.size, reading: reading.size, busy, look, learn: learner?.brief() ?? null });
   const publish = () => { const msg = `data: ${JSON.stringify(view())}\n\n`; for (const r of listeners) r.write(msg); };
   let saving = Promise.resolve(); // one write at a time: photos and instructions finish independently
   const save = () => (saving = saving.catch(() => {}).then(async () => { await writeFile(`${statePath}.tmp`, JSON.stringify(state)); await rename(`${statePath}.tmp`, statePath); }));
@@ -53,15 +56,35 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     } catch (e) { say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message }; } finally { await finish(); }
   }
 
+  // A photographed drawing is read while nobody is waiting: that takes a minute or more, the instruction usually comes a little later.
+  const earlierPath = (id) => path.join(mediaDir, id, 'read.json');
+  const earlierOf = async (id) => { try { return JSON.parse(await readFile(earlierPath(id), 'utf8')); } catch { return null; } };
+  function readAhead(entry) {
+    const { id, kind, note, at } = entry;
+    if (kind !== 'photo' || note.kind !== 'drawing' || looking.size || Date.now() - Date.parse(at) > PHOTO_MS) return; // looking: a newer photo is waiting, and only the newest is ever asked about
+    reading.set(id, (async () => {
+      try {
+        const { action, view, reply, spec, working } = await interpret('이 도면대로 만들어 줘', null, [], { note, files: await lookFiles(mediaDir, id) }, learner?.lessons() ?? []);
+        if (action !== 'question' && (action !== 'design' || validateSpec(spec).length)) return; // nothing to keep: the drawing is read again when it is asked for
+        await writeFile(earlierPath(id), JSON.stringify({ action, view, reply, spec, working }));
+        entry.ready = action === 'design' ? '도면 치수를 미리 읽어 두었습니다. "이 도면 만들어 줘"라고 하시면 바로 만듭니다.' : `도면을 미리 읽어 보니 확인할 것이 있습니다. ${reply}`;
+        if (!busy) { say('claude', entry.ready, 'photo'); photoAsked = action === 'question'; } // the next words may be the answer; if somebody is waiting already, the answer itself says it
+      } catch (e) { console.error('read ahead:', e.message); } finally { reading.delete(id); await save(); publish(); }
+    })().catch(console.error));
+  }
+
   let photoAsked = false; // the last answer was a question about the photo: the reply to it ("7이요") needs the picture too
   async function command(text) {
+    if (looking.size && (onlyMake(text) || /사진|영상|찍은|찍었|촬영/.test(text))) { busy = '방금 찍은 사진을 먼저 보는 중'; publish(); await queue; } // otherwise the photo before it would be used
     const recent = state.log.slice(-4).map(({ who, text }) => ({ who, text })); // so a short answer to a question makes sense
     busy = '클로드가 지시를 해석하는 중'; say('operator', text); publish();
     try {
       const shown = state.revisions.find((r) => r.rev === state.current), current = shown?.spec ?? null;
       const last = state.media.findLast((m) => m.note), fresh = last && Date.now() - Date.parse(last.at) < PHOTO_MS;
       const photo = fresh ? { note: last.note, files: photoAsked || ABOUT_PHOTO.test(text) ? await lookFiles(mediaDir, last.id) : [] } : null;
-      const answer = await interpret(text, current, recent, photo, learner?.lessons() ?? []); photoAsked = Boolean(photo?.files.length) && answer.action === 'question';
+      const only = Boolean(photo?.files.length) && onlyMake(text); if (only && reading.has(last.id)) { busy = '도면의 치수를 읽는 중'; publish(); await reading.get(last.id); }
+      if (photo?.files.length) photo.earlier = await earlierOf(last.id);
+      const answer = only && photo.earlier ? photo.earlier : await interpret(text, current, recent, photo, learner?.lessons() ?? []); photoAsked = Boolean(photo?.files.length) && answer.action === 'question';
       if (answer.action === 'view' && answer.view === 'example') return await example();
       if (answer.action === 'view' && VIEWS.includes(answer.view)) {
         if (!current) { const reply = '아직 볼 도면이 없습니다. 만들 부품을 먼저 말해 주세요.'; say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
@@ -95,7 +118,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     queue = queue.then(async () => {
       try { entry.note = await examine(files, { kind, original: path.join(mediaDir, id, original) }); entry.looks = (await lookFiles(mediaDir, id)).length; say('claude', `${kind === 'video' ? '영상' : '사진'}을 봤습니다. ${entry.note.summary}`, 'photo'); }
       catch (e) { entry.error = e.message; say('system', `사진을 보지 못했습니다. ${e.message}`, 'error'); }
-      looking.delete(id); await save(); publish();
+      looking.delete(id); if (entry.note) readAhead(entry); await save(); publish();
     }).catch(console.error);
     return [200, { ok: true }];
   }
@@ -194,7 +217,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   });
   const ping = setInterval(() => { for (const r of listeners) r.write(': ping\n\n'); }, 20_000);
   server.on('close', () => { clearInterval(ping); learner?.stop(); });
-  if (learning) { learner = await createLearner({ dir: path.join(dataDir, 'learn'), changed: publish, free: async () => { while (busy || looking.size || Date.now() - used < 45_000) await new Promise((r) => setTimeout(r, 1000)); } }); learner.forever(); }
+  if (learning) { learner = await createLearner({ dir: path.join(dataDir, 'learn'), changed: publish, free: async () => { while (busy || looking.size || reading.size || Date.now() - used < 45_000) await new Promise((r) => setTimeout(r, 1000)); } }); learner.forever(); }
   return server;
 }
 
