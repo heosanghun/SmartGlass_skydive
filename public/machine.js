@@ -5,6 +5,7 @@ import { readProgram, toolTable, RAPID, CHANGE_S } from '/gcode.js';
 import { Stock, heightsFromStl, compare } from '/cutsim.js';
 import { makeMachine, makeTool, HOLDER } from '/machine-model.js';
 import { MachineSound } from '/machine-sound.js';
+import { live } from '/live.js';
 
 const $ = (id) => document.getElementById(id), V = THREE.Vector3;
 const METAL = { AL6061: [0xdfe4e8, 1, 0.27], AL7075: [0xd3d9de, 1, 0.29], S45C: [0xb9bfc4, 1, 0.3], SUS304: [0xd6d6d2, 1, 0.24], BRASS: [0xe6bf5c, 1, 0.26], POM: [0xf2f1ea, 0, 0.45] };
@@ -23,7 +24,7 @@ const fill = new THREE.DirectionalLight(0xbfd8ff, 0.7); fill.position.set(400, -
 new ResizeObserver(() => { const { clientWidth: w, clientHeight: h } = $('view'); renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }).observe($('view'));
 const sound = new MachineSound();
 
-let job = null, prog = null, grid = null, m = null, tools = new Map(), meshes = new Map(), stockMesh = null, tex = null, design = null, look = null, revShown = 0, live = null;
+let job = null, prog = null, grid = null, m = null, tools = new Map(), meshes = new Map(), stockMesh = null, tex = null, design = null, look = null, revShown = 0;
 let index = 0, time = 0, playing = false, speed = 10, cam = 'part', follow = 1, pos = { x: 0, y: 0, z: 150 }, tween = null, shownLine = -1, shownOp = -2, load = 0, finished = false, coolantOn = true;
 
 // ---------- workpiece: one vertex per grid cell, moved by the height texture on the GPU ----------
@@ -224,13 +225,12 @@ async function open(rev, name) {
     setSpeed(SPEEDS.find((s) => prog.seconds / s < 75) ?? 50); view('part'); camera.position.copy(tween.b); controls.target.copy(tween.tb); tween = null; setPlaying(true);
   } catch (e) { job = null; $('empty').hidden = false; $('empty').textContent = `가공 시뮬레이션을 준비하지 못했습니다. ${e.message}`; }
 }
-live = new EventSource('/events');
-live.onmessage = (e) => {
-  const s = JSON.parse(e.data), r = s.revisions.find((x) => x.rev === s.current);
+live((s) => {
+  const r = s.revisions.find((x) => x.rev === s.current);
   if (!r) { $('empty').hidden = false; $('empty').textContent = '가공할 도면이 없습니다. 도면 화면에서 부품을 먼저 만들어 주세요.'; } else if (r.rev !== revShown) open(r.rev, r.spec.name);
   else if (look !== null && s.look.seq !== look && s.look.command) command(s.look.command);
   look = s.look.seq;
-};
+});
 $('play').onclick = () => job && setPlaying(!playing); $('restart').onclick = () => job && command('restart'); $('skip').onclick = () => job && seek(prog.seconds); $('faster').onclick = () => bump(1); $('slower').onclick = () => bump(-1);
 $('seek').oninput = () => { if (job) { setPlaying(false); const t = ($('seek').value / 1000) * prog.seconds; seek(t); if (!finished) $('play').textContent = '이어서'; } };
 document.querySelectorAll('[data-cam]').forEach((b) => { b.onclick = () => job && view(b.dataset.cam); });

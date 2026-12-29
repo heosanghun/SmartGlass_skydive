@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/three/examples/jsm/controls/OrbitControls.js';
 import { STLLoader } from '/three/examples/jsm/loaders/STLLoader.js';
+import { live } from '/live.js';
 
 const $ = (id) => document.getElementById(id);
 const COLORS = { AL6061: 0xc3ccd3, AL7075: 0xb4bfc8, S45C: 0x8b949c, SUS304: 0xd2d6d8, BRASS: 0xd1a94f, POM: 0xf0efe8 };
@@ -126,9 +127,7 @@ async function post(url, data) {
     const out = await res.json(); if (!res.ok) throw new Error(out.error); return out;
   } catch (e) { $('note').textContent = e.message; $('note').className = 'note error'; return null; }
 }
-const events = new EventSource('/events');
-events.onmessage = (e) => render(JSON.parse(e.data));
-events.onerror = () => { $('state').textContent = '노트북과 연결이 끊겼습니다. 다시 연결하는 중'; $('state').className = 'error'; $('approve').disabled = true; };
+live(render, () => { $('state').textContent = '노트북과 연결이 끊겼습니다. 다시 연결하는 중'; $('state').className = 'error'; $('approve').disabled = true; });
 
 const mode = (two) => { $('drawing').hidden = !two; renderer.domElement.style.visibility = two ? 'hidden' : ''; $('show2d').setAttribute('aria-pressed', two); $('show3d').setAttribute('aria-pressed', !two); };
 $('show2d').onclick = () => mode(true); $('show3d').onclick = () => mode(false); if (location.hash === '#drawing') mode(true);

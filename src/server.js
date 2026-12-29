@@ -207,7 +207,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
         const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
         return sendFile(res, path.join(ROOT, 'public', PAGES[pathname]), { 'content-security-policy': CSP.replace('IMPORTMAP', createHash('sha256').update(map).digest('base64')) });
       }
-      const asset = /^\/((?:tablet|voice|app|wake|learn|gcode|cutsim|machine(?:-model|-sound)?)\.js|(?:style|machine)\.css)$/.exec(pathname);
+      const asset = /^\/((?:tablet|voice|app|live|wake|learn|gcode|cutsim|machine(?:-model|-sound)?)\.js|(?:style|machine)\.css)$/.exec(pathname);
       if (asset) return sendFile(res, path.join(ROOT, 'public', asset[1]));
       return json(res, 404, { error: 'not found' });
     } catch (e) {
@@ -215,7 +215,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       if (!res.headersSent) json(res, 500, { error: '서버 오류' }); else res.end();
     }
   });
-  const ping = setInterval(() => { for (const r of listeners) r.write(': ping\n\n'); }, 20_000);
+  const ping = setInterval(() => { for (const r of listeners) r.write('event: beat\ndata: 1\n\n'); }, 20_000);
   server.on('close', () => { clearInterval(ping); learner?.stop(); });
   if (learning) { learner = await createLearner({ dir: path.join(dataDir, 'learn'), changed: publish, free: async () => { while (busy || looking.size || reading.size || Date.now() - used < 45_000) await new Promise((r) => setTimeout(r, 1000)); } }); learner.forever(); }
   return server;
