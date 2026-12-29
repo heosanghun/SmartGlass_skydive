@@ -108,7 +108,10 @@ final class Ears {
         cancel(); session = id; wanted = true; main.removeCallbacks(idle);
         final LinkedBlockingQueue<byte[]> f = new LinkedBlockingQueue<>();
         if (test == null) { open(); synchronized (kept) { f.addAll(kept); kept.clear(); feed = f; } }
-        else { for (int i = 0; i + CHUNK <= test.length; i += CHUNK) f.offer(java.util.Arrays.copyOfRange(test, i, i + CHUNK)); for (int i = 0; i < 25; i++) f.offer(new byte[CHUNK]); f.offer(END); }
+        else new Thread(() -> { // at the pace of speech: the recogniser often refuses a recording that arrives all at once
+            for (int i = 0; i < test.length + 25 * CHUNK; i += CHUNK) { f.offer(i + CHUNK <= test.length ? java.util.Arrays.copyOfRange(test, i, i + CHUNK) : new byte[CHUNK]); SystemClock.sleep(100); }
+            f.offer(END);
+        }, "test recording").start();
         try {
             ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
             new Thread(() -> { try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) { for (byte[] b; (b = f.take()) != END; ) out.write(b); } catch (Exception ignored) { /* the recogniser has finished */ } }, "to recogniser").start();

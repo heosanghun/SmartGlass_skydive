@@ -1,5 +1,5 @@
 // In "always listening" mode only speech that starts by calling Claude is an instruction.
-const CALL = /^\s*(?:(?:헤이|하이|야|저기)[\s,]*)?(?:클로드|클러드|크로드|글로드|클로두|클로트|클라우드|claude|cloud)(?:야|님|씨)?(?=$|[\s,.!?])[\s,.!?]*/i;
+const CALL = /^\s*(?:(?:헤이|하이|야|저기)[\s,]*)?(?:클로드|클러드|크로드|글로드|클로두|클로트|클라우드|claude|cloud)(?:야|님|씨)?(?=$|[\s,.!?]|[이그저](?:\s|거|것))[\s,.!?]*/i; // "클로드, 이 도면" is often written "클로드이 도면"; as a particle 이 cannot follow 클로드
 
 /** Returns the instruction, '' when only the name was called, or null when the speech was not for Claude. */
 export function afterCall(text) {
