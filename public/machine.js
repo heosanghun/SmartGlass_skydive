@@ -15,7 +15,7 @@ const SPEEDS = [1, 2, 5, 10, 20, 50];
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75)); renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 $('view').prepend(renderer.domElement); renderer.domElement.setAttribute('role', 'img'); renderer.domElement.setAttribute('aria-label', '가상 머시닝센터 가공 화면');
-const scene = new THREE.Scene(); scene.background = new THREE.Color(0x20262b); scene.fog = new THREE.Fog(0x20262b, 1800, 4200);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x202326); scene.fog = new THREE.Fog(0x202326, 1800, 4200);
 scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.03).texture; scene.environmentRotation.set(Math.PI / 2, 0, 0); scene.environmentIntensity = 0.62;
 const camera = new THREE.PerspectiveCamera(32, 1, 2, 9000); camera.up.set(0, 0, 1);
 const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.autoRotateSpeed = 1.6; controls.maxDistance = 2600;
@@ -138,11 +138,12 @@ function seek(t) {
   if (end < time) { grid.reset(); index = 0; time = 0; pos = { x: 0, y: 0, z: 150 }; finished = false; $('result').hidden = true; chips.list.forEach((c) => { c.on = false; }); tmp.scale.setScalar(0); tmp.updateMatrix(); for (let i = 0; i < CHIPS; i++) chips.mesh.setMatrixAt(i, tmp.matrix); chips.mesh.instanceMatrix.needsUpdate = true; tex.h.needsUpdate = tex.mark.needsUpdate = true; }
   advance(end); time = end; if (end >= prog.seconds) finish();
 }
-function setPlaying(on) { if (on && finished) seek(0); playing = on; $('play').textContent = on ? '멈춤' : '가공 시작'; if (on) controls.autoRotate = false; }
+const playLabel = (text) => { $('play').querySelector('span').textContent = text; $('playicon').setAttribute('href', `/icons.svg#${text === '멈춤' ? 'pause' : 'play'}`); };
+function setPlaying(on) { if (on && finished) seek(0); playing = on; playLabel(on ? '멈춤' : '가공 시작'); if (on) controls.autoRotate = false; }
 function setSpeed(v) { speed = v; $('speed').textContent = `${v}배속`; }
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`, mm = (v) => (v < 0.005 ? '0.00' : v.toFixed(2));
 function finish() {
-  if (finished) return; finished = true; playing = false; $('play').textContent = '다시 가공';
+  if (finished) return; finished = true; playing = false; playLabel('다시 가공');
   const box = $('result'), h = document.createElement('h2'), p = document.createElement('p'), q = document.createElement('p'); h.textContent = '가공 완료';
   if (design) {
     const c = compare(grid, design, job.height, job.cones), ok = c.overcut < 0.05 && c.leftover < 0.05;
@@ -205,12 +206,20 @@ function panel(v, tool) {
   $('dx').textContent = pos.x.toFixed(3); $('dy').textContent = pos.y.toFixed(3); $('dz').textContent = pos.z.toFixed(3);
   $('tool').textContent = tool ? `T${tool.n} ${tool.name}` : '-'; $('rpm').textContent = `${playing ? v.s : 0} rpm`; $('feed').textContent = finished ? '0 mm/min' : v.kind === 'rapid' ? `급속 ${RAPID} mm/min` : `${v.kind === 'cut' && playing ? v.f : 0} mm/min`;
   $('clock').textContent = `${clock(time)} / ${clock(prog.seconds)}`; if (document.activeElement !== $('seek') || playing) $('seek').value = Math.round((time / prog.seconds) * 1000);
+  spans.forEach((s) => s.el.style.setProperty('--done', Math.min(1, Math.max(0, (time - s.from) / (s.to - s.from)))));
   const line = finished ? prog.lines.length - 3 : v.line; if (line === shownLine) return; shownLine = line;
   const rows = Math.max(3, Math.floor(($('code').clientHeight - 16) / 24)), from = Math.max(0, Math.min(prog.lines.length - rows, line - Math.floor(rows / 2)));
   $('code').replaceChildren(...prog.lines.slice(from, from + rows).map((t, i) => { const s = document.createElement('span'); s.textContent = t || ' '; if (from + i === line) s.className = 'now'; return s; }));
-  let op = -1; job.ops.forEach((o, i) => { if (o.line <= line) op = i; }); if (finished) op = job.ops.length; if (op !== shownOp) { shownOp = op; [...$('ops').children].forEach((li, i) => { li.className = i < op ? 'done' : i === op ? 'now' : ''; if (i === op) $('ops').scrollTop = li.offsetTop - $('ops').offsetTop - 40; }); }
+  let op = -1; job.ops.forEach((o, i) => { if (o.line <= line) op = i; }); if (finished) op = job.ops.length; if (op !== shownOp) { shownOp = op; [...$('ops').children].forEach((li, i) => { li.className = spans[i].el.className = i < op ? 'done' : i === op ? 'now' : ''; li.querySelector('use').setAttribute('href', `/icons.svg#${i < op ? 'check' : 'play'}`); if (i === op) $('ops').scrollTop = li.offsetTop - 40; }); }
 }
 
+let spans = []; // every operation as a stretch of machine time
+function schedule(ops) {
+  const starts = ops.map((o, i) => (i ? prog.moves.find((v) => v.line >= o.line)?.start ?? prog.seconds : 0));
+  spans = ops.map((o, i) => { const el = document.createElement('span'), fill = document.createElement('i'), b = document.createElement('b'), from = starts[i], to = Math.max(from + 0.001, starts[i + 1] ?? prog.seconds); b.textContent = `T${o.tool} ${o.name}`; el.style.flexGrow = to - from; el.style.flexBasis = 0; el.append(fill, b); return { el, from, to }; });
+  $('plan').replaceChildren(...spans.map((s) => s.el));
+  $('ops').replaceChildren(...ops.map((o, i) => { const li = document.createElement('li'), t = document.createElement('span'); li.innerHTML = '<svg class="i" aria-hidden="true"><use href="/icons.svg#play"/></svg>'; t.textContent = clock(spans[i].to - spans[i].from); li.append(`T${o.tool} ${o.name}`, t); return li; }));
+}
 async function open(rev, name) {
   revShown = rev; $('empty').hidden = false; $('empty').textContent = 'G코드를 만들고 기계를 준비하는 중';
   try {
@@ -220,8 +229,8 @@ async function open(rev, name) {
     job = null; prog = readProgram(next.gcode); tools = toolTable(next.tools, prog.moves); grid = new Stock(next.stock); design = stl && heightsFromStl(stl, grid, next.height);
     m = makeMachine(next); scene.add(m.root); meshes = new Map(next.tools.map((t) => { const g = makeTool(t); m.head.add(g); return [t.n, g]; })); job = next; makeStock(); makeParticles();
     index = 0; time = 0; finished = false; shownLine = -1; shownOp = -2; pos = { x: 0, y: 0, z: 150 }; $('result').hidden = true; $('empty').hidden = true; $('name').textContent = name;
-    $('ops').replaceChildren(...next.ops.map((o) => { const li = document.createElement('li'); li.textContent = `T${o.tool} ${o.name}`; return li; }));
-    $('warnings').replaceChildren(...next.warnings.map((w) => { const li = document.createElement('li'); li.textContent = w; return li; })); $('warnhead').textContent = `확인할 점 ${next.warnings.length}개`; $('download').href = `/parts/${rev}/program.nc`; $('download').download = `O${1000 + (rev % 9000)}.nc`;
+    schedule(next.ops);
+    $('warnings').replaceChildren(...next.warnings.map((w) => { const li = document.createElement('li'); li.textContent = w; return li; })); $('warnhead').hidden = !next.warnings.length; $('warnhead').querySelector('span').textContent = `확인할 점 ${next.warnings.length}개`; $('download').href = `/parts/${rev}/program.nc`; $('download').download = `O${1000 + (rev % 9000)}.nc`;
     setSpeed(SPEEDS.find((s) => prog.seconds / s < 75) ?? 50); view('part'); camera.position.copy(tween.b); controls.target.copy(tween.tb); tween = null; setPlaying(true);
   } catch (e) { job = null; $('empty').hidden = false; $('empty').textContent = `가공 시뮬레이션을 준비하지 못했습니다. ${e.message}`; }
 }
@@ -232,7 +241,7 @@ live((s) => {
   look = s.look.seq;
 });
 $('play').onclick = () => job && setPlaying(!playing); $('restart').onclick = () => job && command('restart'); $('skip').onclick = () => job && seek(prog.seconds); $('faster').onclick = () => bump(1); $('slower').onclick = () => bump(-1);
-$('seek').oninput = () => { if (job) { setPlaying(false); const t = ($('seek').value / 1000) * prog.seconds; seek(t); if (!finished) $('play').textContent = '이어서'; } };
+$('seek').oninput = () => { if (job) { setPlaying(false); const t = ($('seek').value / 1000) * prog.seconds; seek(t); if (!finished) playLabel('이어서'); } };
 document.querySelectorAll('[data-cam]').forEach((b) => { b.onclick = () => job && view(b.dataset.cam); });
 $('coolant').onclick = () => { coolantOn = !coolantOn; $('coolant').setAttribute('aria-pressed', coolantOn); };
 $('sound').onclick = async () => $('sound').setAttribute('aria-pressed', await sound.toggle());

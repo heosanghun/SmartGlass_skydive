@@ -5,12 +5,11 @@
 <iframe id="screen" src="/" title="도면과 가공 화면"></iframe>
 <footer>
   <button id="photo" hidden aria-label="글라스 사진 크게 보기"><img id="thumb" alt=""></button>
-  <div class="words"><p id="mode" role="status" hidden></p><p id="heard" aria-live="polite"></p><p id="answer" aria-live="polite">만들 부품을 말해 주세요.</p></div>
-  <div class="keys"><p id="mic" class="note"></p>
-    <button id="talk" aria-pressed="false">눌러서 말하기</button><button id="always" aria-pressed="false">계속 듣기 켜기</button>
-    <button id="free" aria-pressed="false">이름 부르기: 필요함</button><button id="sound" aria-pressed="true">답변 소리 켜짐</button><button id="learn" aria-pressed="false">자기개선 보기</button></div>
+  <div class="words"><div class="now"><p id="mode" role="status" hidden></p><p id="mic"></p></div><p id="heard" aria-live="polite"></p><p id="answer" aria-live="polite">만들 부품을 말해 주세요.</p></div>
+  <div class="keys"><button id="sound" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="/icons.svg#sound"/></svg><span></span></button><button id="free" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="/icons.svg#name"/></svg><span></span></button>
+    <button id="always" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="/icons.svg#ear"/></svg><span></span></button><button id="talk" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="/icons.svg#mic"/></svg><span></span></button></div>
   <form id="form" hidden><input id="text"></form>
 </footer>
 <dialog id="viewer"><img id="large" alt="글라스가 찍은 장면"><div><h2 id="when"></h2><p id="summary"></p><ul id="details"></ul><p id="unclear" class="note"></p>
-  <button id="older">이전 사진</button> <button id="newer">다음 사진</button> <button id="close">닫기</button></div></dialog>
+  <div class="rowed"><button id="older"><svg class="i" aria-hidden="true"><use href="/icons.svg#left"/></svg>이전 사진</button><button id="newer">다음 사진<svg class="i" aria-hidden="true"><use href="/icons.svg#right"/></svg></button><button id="close">닫기</button></div></div></dialog>
 <script type="module" src="/voice.js"></script><script type="module" src="/app.js"></script></body></html>

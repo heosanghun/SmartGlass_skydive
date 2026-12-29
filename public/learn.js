@@ -20,7 +20,7 @@ function chart(v) {
   const key = el('p', null, 'key'); key.append(el('span', '연습문제', 'one'), el('span', '처음 보는 문제(학습에 쓰지 않음)', 'two')); $('chart').replaceChildren(key, svg, tip);
 }
 function show(v) {
-  $('doing').textContent = v.doing ?? (v.on ? v.resting ?? '다음 세대를 기다리는 중' : '학습이 꺼져 있습니다'); $('doing').className = v.doing ? 'busy' : ''; $('on').setAttribute('aria-pressed', v.on); $('on').textContent = v.on ? '학습 켜짐, 누르면 멈춤' : '학습 켜기';
+  $('doing').textContent = v.doing ?? (v.on ? v.resting ?? '다음 세대를 기다리는 중' : '학습이 꺼져 있습니다'); $('doing').className = v.doing ? 'busy' : ''; $('on').setAttribute('aria-pressed', v.on); $('on').querySelector('span').textContent = v.on ? '학습 켜짐, 누르면 멈춤' : '학습 켜기';
   $('facts').replaceChildren(...[['음성 연습', points(v.skill.speech)], ['도면 연습', points(v.skill.drawing)], ['처음 보는 문제', points(v.skill.locked)], ['지금 세대', v.active], ['오늘 쓴 횟수', `${v.used} / ${v.cap}`]].map(([k, q]) => { const d = el('div'); d.append(el('span', k), el('strong', q)); return d; }));
   $('lessons').replaceChildren(...v.lessons.map((l) => { const li = el('li', `${l.text} `), b = el('button', '지우기'); b.onclick = async () => { b.disabled = true; await post('/api/learn', { forget: l.id }); load(); }; li.append(b); return li; })); if (!v.lessons.length) $('lessons').replaceChildren(el('li', '아직 없습니다', 'note'));
   $('cases').replaceChildren(...v.cases.map((c) => { const d = el('div', c.text ?? '학습에 쓰지 않는 잠금 문제'); d.append(el('span', [c.kind === 'drawing' ? '도면' : '음성', c.own ? '확인받은 작업' : `${c.level}단계`, ...c.notes].join(', '), 'note')); return row(d, points(c.score)); }));

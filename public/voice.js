@@ -1,5 +1,5 @@
 import { afterCall, loudness, patience, unfinished } from '/wake.js';
-const $ = (id) => document.getElementById(id);
+const $ = (id) => document.getElementById(id), say = (id, text) => { $(id).querySelector('span').textContent = text; }; // a button keeps its icon
 // In the tablet app "Skydive" is the app itself: it listens through the glasses microphone and answers through the glasses.
 const app = window.Skydive ?? null; let turn = 0, current = null, spoken = null;
 class AppRecognition { start() { current = this; app.listen(++turn); } stop() { app.stop(); } abort() { app.abort(); } }
@@ -52,9 +52,9 @@ function hint() {
 }
 const label = () => {
   const talking = !!listening && !always;
-  $('talk').setAttribute('aria-pressed', talking); $('talk').hidden = always; $('talk').textContent = talking ? '다 말했으면 누르기' : '눌러서 말하기';
-  $('free').setAttribute('aria-pressed', free); $('free').textContent = free ? '이름 부르기: 필요 없음' : '이름 부르기: 필요함'; hint();
-  $('always').setAttribute('aria-pressed', always); $('always').textContent = always ? '계속 듣는 중, 누르면 끝' : '계속 듣기 켜기';
+  $('talk').setAttribute('aria-pressed', talking); $('talk').hidden = always; say('talk', talking ? '다 말했으면 누르기' : '눌러서 말하기');
+  $('free').setAttribute('aria-pressed', free); say('free', free ? '이름 부르기: 필요 없음' : '이름 부르기: 필요함'); hint();
+  $('always').setAttribute('aria-pressed', always); say('always', always ? '계속 듣는 중, 누르면 끝' : '계속 듣기 켜기');
 };
 /** Leaves the running session at once, without waiting for its end to be reported. */
 function drop() { const old = listening; listening = null; if (old) try { old.abort(); } catch { /* already gone */ } }
@@ -120,7 +120,7 @@ $('talk').onclick = () => {
 $('always').onclick = () => { $('answer').textContent = ''; if (app) localStorage.setItem('always', always ? 'off' : 'on'); setAlways(!always); };
 // Chrome cannot listen in the background: say so by switching off when the page is hidden.
 document.addEventListener('visibilitychange', () => { if (app) return setAlways(!document.hidden && localStorage.getItem('always') !== 'off'); if (document.hidden && always) { setAlways(false); $('answer').textContent = '화면을 벗어나 듣기를 멈췄습니다.'; } });
-const showSound = () => { $('sound').setAttribute('aria-pressed', sound); $('sound').textContent = sound ? '답변 소리 켜짐' : '답변 소리 꺼짐'; };
+const showSound = () => { $('sound').setAttribute('aria-pressed', sound); say('sound', sound ? '답변 소리 켜짐' : '답변 소리 꺼짐'); };
 $('free').onclick = () => { free = !free; localStorage.setItem('free', free ? 'on' : 'off'); label(); };
 $('sound').onclick = () => { sound = !sound; localStorage.setItem('sound', sound ? 'on' : 'off'); if (!sound) quiet(); showSound(); };
 $('form').onsubmit = (e) => { e.preventDefault(); const t = $('text').value.trim(); $('text').value = ''; send(t); };

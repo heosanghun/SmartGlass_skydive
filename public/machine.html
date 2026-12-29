@@ -3,22 +3,23 @@
 <title>가공 시뮬레이션 | SmartGlass Skydive</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/machine.css">
 <script type="importmap">{"imports":{"three":"/three/build/three.module.js"}}</script></head>
 <body class="cell">
+<header class="top"><a class="mark" href="/"><svg class="i" aria-hidden="true"><use href="/icons.svg#cube"/></svg>Skydive</a><nav class="tabs" aria-label="화면"><a href="/">도면</a><a href="/machine" aria-current="page">가공 시뮬레이션</a><a href="/learn">자기개선</a></nav><p class="state"><svg class="i" aria-hidden="true"><use href="/icons.svg#machine"/></svg>가상 기계</p></header>
 <main class="view" id="view">
-  <div class="bar"><h1 class="name" id="name">가공 준비 중</h1>
-    <button data-cam="part" aria-pressed="true">부품 보기</button><button data-cam="tool" aria-pressed="false">공구 가까이</button><button data-cam="machine" aria-pressed="false">기계 전체</button>
-    <button id="coolant" aria-pressed="true">절삭유</button><button id="sound" aria-pressed="false">소리</button><a class="button" href="/">도면으로</a></div>
+  <div class="over"><h1 id="name">가공 준비 중</h1><div class="tools" role="toolbar" aria-label="보기">
+    <button data-cam="part" aria-pressed="true" aria-label="부품 보기"><svg class="i" aria-hidden="true"><use href="/icons.svg#cube"/></svg><span>부품 보기</span></button><button data-cam="tool" aria-pressed="false" aria-label="공구 가까이"><svg class="i" aria-hidden="true"><use href="/icons.svg#tool"/></svg><span>공구 가까이</span></button><button data-cam="machine" aria-pressed="false" aria-label="기계 전체"><svg class="i" aria-hidden="true"><use href="/icons.svg#machine"/></svg><span>기계 전체</span></button><hr>
+    <button id="coolant" aria-pressed="true" aria-label="절삭유"><svg class="i" aria-hidden="true"><use href="/icons.svg#drop"/></svg><span>절삭유</span></button><button id="sound" aria-pressed="false" aria-label="소리"><svg class="i" aria-hidden="true"><use href="/icons.svg#sound"/></svg><span>소리</span></button></div></div>
   <p class="empty" id="empty" hidden></p>
   <section class="result" id="result" hidden aria-live="polite"></section>
-  <div class="transport"><button id="play" class="go">멈춤</button><button id="restart">처음부터</button><button id="skip">완성까지</button>
-    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="가공 진행 위치"><output id="clock">0:00 / 0:00</output>
-    <button id="slower" aria-label="느리게">−</button><output id="speed">10배속</output><button id="faster" aria-label="빠르게">+</button></div>
 </main>
 <aside class="control" aria-label="MCT 조작반">
-  <div class="dro"><b>X</b><output id="dx">0.000</output><b>Y</b><output id="dy">0.000</output><b>Z</b><output id="dz">0.000</output></div>
+  <div class="dro"><b>X</b><output id="dx">0.000</output><small>mm</small><b>Y</b><output id="dy">0.000</output><small>mm</small><b>Z</b><output id="dz">0.000</output><small>mm</small></div>
   <dl class="modal"><dt>공구</dt><dd id="tool">-</dd><dt>주축</dt><dd id="rpm">0 rpm</dd><dt>이송</dt><dd id="feed">0 mm/min</dd></dl>
   <ol class="ops" id="ops"></ol>
   <pre class="code" id="code" aria-label="실행 중인 G코드"></pre>
-  <div class="foot"><details><summary id="warnhead">확인할 점</summary><ul id="warnings"></ul></details><a class="button" id="download" download>G코드 파일 받기</a>
+  <div class="foot"><h2 id="warnhead"><svg class="i" aria-hidden="true"><use href="/icons.svg#alert"/></svg><span></span></h2><ul id="warnings"></ul><a class="button" id="download" download><svg class="i" aria-hidden="true"><use href="/icons.svg#save"/></svg>G코드 파일 받기</a>
   <p class="note">시뮬레이션 전용입니다. 실제 기계에서 검증되지 않았고, 기계로 전송하지 않습니다.</p></div>
 </aside>
+<div class="transport"><div><button id="play" class="go"><svg class="i" aria-hidden="true"><use id="playicon" href="/icons.svg#pause"/></svg><span>멈춤</span></button><button id="restart" class="quiet"><svg class="i" aria-hidden="true"><use href="/icons.svg#back"/></svg>처음부터</button><button id="skip" class="quiet">완성까지<svg class="i" aria-hidden="true"><use href="/icons.svg#end"/></svg></button></div>
+  <div class="track"><div id="plan" aria-hidden="true"></div><input id="seek" type="range" min="0" max="1000" value="0" aria-label="가공 진행 위치"></div>
+  <div><output id="clock">0:00 / 0:00</output><button id="slower" class="step" aria-label="느리게"><svg class="i" aria-hidden="true"><use href="/icons.svg#minus"/></svg></button><output id="speed">10배속</output><button id="faster" class="step" aria-label="빠르게"><svg class="i" aria-hidden="true"><use href="/icons.svg#plus"/></svg></button></div></div>
 <script type="module" src="/machine.js"></script></body></html>
