@@ -8,6 +8,8 @@
 2. 태블릿과 핸드폰에서 무선 디버깅을 켭니다.
 3. `.\start.ps1`
 
+로그인할 때마다 서버가 창 없이 자동으로 켜지게 하려면 `.\autostart.ps1`을 한 번 실행합니다. 서버가 멈추면 다시 켜고, 기록은 `data/server.log`에 남깁니다. 끄려면 `.\autostart.ps1 -Off`를 실행합니다.
+
 태블릿은 `http://localhost:8787`, 핸드폰은 `http://localhost:8787/voice` 를 엽니다.
 
 ## 태블릿과 글라스만으로 쓰기
@@ -95,4 +97,4 @@
 3. `claude auth login`
 4. `npm test`가 모두 통과하는지 본 뒤 `npm start`
 
-`start.ps1`과 `remote.ps1`은 윈도우용입니다. `data/`는 컴퓨터마다 따로 쌓이고 올라가지 않습니다. 작업은 `main`에 바로 넣지 말고 브랜치를 만들어 합칩니다.
+`start.ps1`, `autostart.ps1`, `remote.ps1`은 윈도우용입니다. `data/`는 컴퓨터마다 따로 쌓이고 올라가지 않습니다. 작업은 `main`에 바로 넣지 말고 브랜치를 만들어 합칩니다.
