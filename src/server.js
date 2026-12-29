@@ -17,6 +17,7 @@ import { mend, noteOf, notesText, wantsNotes } from './notes.js';
 import { quick } from './quick.js';
 import { readTwice } from './read.js';
 import { validateSpec, VIEWS } from './spec.js';
+import * as realPlanner from './stepcam.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.json': 'application/json', '.stl': 'model/stl', '.step': 'application/step' };
@@ -26,12 +27,13 @@ const EXAMPLES = { 'milling-7': '밀링기능사 시험 7번 도면을 열었습
 const HOUSING = /^(?:자|음|어|네|그럼|이제|다시)*(?:기어박스|하우징|주물|감속기)(?:하우징)?(?:296번?)?(?:예제|샘플)?(?:도면|부품)?(?:을|를|좀)*(?:보여|열어|불러와?|띄워)(?:줘요?|주세요|봐|줄래)?$/;
 const STEP_EXAMPLE = { id: 'nist-ctc-02', name: 'NIST CTC-02 주물 하우징' }, STEP_MAX = 100e6;
 const STEP_WORDS = /^(?:자|음|어|네|그럼|이제|다시)*(?:STP|STEP|스텝|에스티피|원본3D)(?:파일)?(?:예제|샘플)(?:파일|도면|부품)?(?:을|를|좀)*(?:보여|열어|불러와?|띄워)(?:줘요?|주세요|봐|줄래)?$/i;
+const spell = (s) => { const m = Math.max(1, Math.round(s / 60)); return m < 120 ? `${m}분` : `${Math.round(m / 60)}시간`; };
 const ABOUT_PHOTO = /사진|영상|동영상|찍은|찍었|촬영|이\s?도면|보이는|이거|이것|이대로/, PHOTO_MS = 60 * 60_000;
 /** "이 도면 만들어 줘" and nothing else: then a drawing that was read ahead is the whole answer. "이거 만들어 줘" may mean the part on the screen, so it does not count. */
 const MAKE = /^(?=.*(?:[이그]도면|사진|찍은))(?:자|음|어|네|좋아|그럼|이제|클로드야?)*(?:방금|지금)?(?:내가|제가)?(?:찍은|보낸)?[이그]?(?:도면|사진|거|것)(?:속|에있는|에나온)?(?:도면|부품)?(?:그?대로|[이과]랑?똑같이|으로|로|을|를)?(?:똑같이|그대로)?(?:3d|쓰리디|입체)?(?:모델)?(?:으로|로|을|를)?좀?(?:만들어|그려|모델링해)(?:줘요?|주세요|주십시오|봐|보자)?$/i;
 export const onlyMake = (text) => MAKE.test(text.replace(/[\s.,!?~"']/g, ''));
 
-export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, openStep = realOpen, examine = realExamine, remote = null, learning = false } = {}) {
+export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret = realInterpret, buildPart = realBuild, openStep = realOpen, examine = realExamine, planner = realPlanner, remote = null, learning = false } = {}) {
   await mkdir(dataDir, { recursive: true });
   const statePath = path.join(dataDir, 'state.json');
   let state = { revisions: [], current: 0, approved: null, log: [] };
@@ -60,7 +62,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   async function stepFile(file, name) {
     busy = '원본 3D 파일을 여는 중'; publish();
     try {
-      const rev = (state.revisions.at(-1)?.rev ?? 0) + 1, { spec, report } = await openStep(file, revDir(rev), name); opened(rev, 'STP 파일', spec, report);
+      const rev = (state.revisions.at(-1)?.rev ?? 0) + 1, { spec, report } = await openStep(file, revDir(rev), name); opened(rev, 'STP 파일', spec, report); prepare(rev);
       const reply = `${name} 원본 3D를 그대로 열었습니다. 크기는 ${report.size.map((v) => +v.toFixed(1)).join(' × ')}mm입니다. 소재는 파일에 없어 AL6061로 가정했습니다.`; say('system', reply, 'design'); return { ok: true, action: 'design', reply, rev };
     } catch (e) { say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message }; } finally { await finish(); }
   }
@@ -79,12 +81,12 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     busy = '3D 모델을 만드는 중'; publish();
     const rev = (state.revisions.at(-1)?.rev ?? 0) + 1, report = await buildPart(spec, revDir(rev));
     state.revisions.push({ rev, at: new Date().toISOString(), instruction, spec, report, ...(asked && { asked }) });
-    state.current = rev; state.approved = null; // any change needs a new approval
+    state.current = rev; state.approved = null; if (spec.solids) prepare(rev); // any change needs a new approval
     return rev;
   }
-  const SOLID = '이 부품은 속이 비었거나 옆면에도 가공할 곳이 있어, 블록 하나를 위아래에서 깎는 가상 가공으로는 만들 수 없습니다. 3D와 도면은 볼 수 있습니다.';
-  const AS_IS = '원본 3D 파일을 그대로 연 부품이라 가상 가공과 G코드는 아직 만들 수 없습니다. 3D와 도면은 볼 수 있습니다.', whyNot = (r) => (r.spec.step ? AS_IS : SOLID);
-  const program = (r, side = 1) => { if (r.spec.solids) throw new Error(whyNot(r)); return makeProgram(r.spec, { number: r.rev, side }); };
+  /** A part that is only known by its shape (a STEP file, a hollow part) has its paths worked out beside the server as soon as it is there: that takes up to a minute or so. */
+  const pathsOf = (r) => planner.plan(revDir(r.rev), r.spec, r.report.holes ?? [], r.rev), prepare = (rev) => { pathsOf(state.revisions.find((r) => r.rev === rev)).catch((e) => console.error('paths:', e.message)); };
+  const program = (r, side = 1) => makeProgram(r.spec, { number: r.rev, side });
   async function example(which = 'milling-7') {
     if (which === STEP_EXAMPLE.id) { const shown = state.revisions.find((r) => r.rev === state.current); if (!(shown?.spec.step && shown.spec.name === STEP_EXAMPLE.name)) return await stepFile(path.join(ROOT, `examples/${which}.stp`), STEP_EXAMPLE.name); const reply = '이 3D 파일이 이미 열려 있습니다.'; say('system', reply, 'view'); await finish(); return { ok: true, action: 'view', reply, rev: shown.rev }; }
     try {
@@ -112,12 +114,14 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
   }
 
   /** Moves the picture on every screen. The part and its approval stay as they are. */
-  function show(command, reply) {
+  async function show(command, reply) {
     const shown = state.revisions.find((r) => r.rev === state.current);
-    if (shown?.spec.solids && ['simulate', 'gcode', 'turn_over'].includes(command)) { const reply = whyNot(shown); say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
     if (!shown) { reply = '아직 볼 도면이 없습니다. 만들 부품을 먼저 말해 주세요.'; say('claude', reply, 'question'); return { ok: true, action: 'question', reply }; }
     look = { seq: look.seq + 1, command };
-    if (['simulate', 'gcode', 'turn_over'].includes(command)) { const p = program(shown, command === 'turn_over' ? 2 : 1), r = readProgram(p.gcode); reply = `${command === 'turn_over' ? '부품을 뒤집어 바닥을 깎습니다.' : '가상 가공을 시작합니다.'} G코드 ${r.lines.length - 1}줄, 공구 ${p.tools.length}개, 기계 시간으로 약 ${Math.max(1, Math.round(r.seconds / 60))}분입니다.`; }
+    if (['simulate', 'gcode', 'turn_over'].includes(command)) {
+      const side = command === 'turn_over' ? 2 : 1; let p, r; if (!shown.spec.solids) { p = program(shown, side); const q = readProgram(p.gcode); r = { lines: q.lines.length - 1, seconds: q.seconds }; } else if (planner.planned(revDir(shown.rev)) === 'ready') r = p = await planner.program(revDir(shown.rev), side); else prepare(shown.rev);
+      reply = !p ? '부품 모양에서 공구가 지나갈 길을 계산하는 중입니다. 큰 부품은 1분쯤 걸립니다. 끝나면 가공이 바로 시작됩니다.' : `${command === 'turn_over' ? '부품을 뒤집어 바닥을 깎습니다.' : '가상 가공을 시작합니다.'} G코드 ${r.lines}줄, 공구 ${p.tools.length}개, 기계 시간으로 약 ${spell(r.seconds)}입니다.${p.rest ? ` ${p.rest}는 이 두 번의 가공으로 깎지 못하고 남습니다.` : ''}`;
+    }
     say('claude', reply, 'view'); return { ok: true, action: 'view', reply };
   }
 
@@ -146,7 +150,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
     const kept = noted(text); if (kept) { await finish(); return kept; }
     if (HOUSING.test(text.replace(/[\s.,!?~"']/g, ''))) { say('operator', text); return await example('housing-296'); }
     if (STEP_WORDS.test(text.replace(/[\s.,!?~"']/g, ''))) { say('operator', text); return await example(STEP_EXAMPLE.id); }
-    const plain = quick(text); if (plain) { say('operator', text); try { return show(plain.view, plain.reply); } catch (e) { say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message }; } finally { await finish(); } }
+    const plain = quick(text); if (plain) { say('operator', text); try { return await show(plain.view, plain.reply); } catch (e) { say('system', e.message, 'error'); return { ok: false, action: 'error', reply: e.message }; } finally { await finish(); } }
     if (looking.size && (onlyMake(text) || /사진|영상|찍은|찍었|촬영/.test(text))) { busy = '방금 찍은 사진을 먼저 보는 중'; publish(); await queue; } // otherwise the photo before it would be used
     const recent = state.log.slice(-4).map(({ who, text }) => ({ who, text })), asIs = state.revisions.find((r) => r.rev === state.current)?.spec.step; if (asIs) recent.unshift({ who: 'system', text: '화면의 부품은 원본 3D 파일이라 치수를 고칠 수 없다. 고치라는 지시에는 action question으로 그 사실을 알린다. 새 부품은 만들 수 있다.' }); // so a short answer to a question makes sense
     busy = '클로드가 지시를 해석하는 중'; say('operator', text); publish();
@@ -164,7 +168,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       }
       answer ??= await interpret(text, current, recent, photo, learner?.lessons() ?? [], undefined, wantsNotes(text) ? state.notes.slice(-60) : []); photoAsked = Boolean(photo?.files.length) && answer.action === 'question';
       if (answer.action === 'view' && answer.view === 'example') return await example();
-      if (answer.action === 'view' && VIEWS.includes(answer.view)) return show(answer.view, answer.reply);
+      if (answer.action === 'view' && VIEWS.includes(answer.view)) return await show(answer.view, answer.reply);
       if (answer.action !== 'design') { say('claude', answer.reply, answer.action); return { ok: true, action: answer.action, reply: answer.reply }; }
       const problems = validateSpec(answer.spec);
       if (problems.length) {
@@ -280,7 +284,8 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), interpret =
       const wanted = /^\/(?:api\/program\/(\d{1,6})|parts\/(\d{1,6})\/program)(-2)?(\.nc)?$/.exec(pathname);
       if (wanted && !wanted[1] === !!wanted[4]) {
         const r = state.revisions.find((v) => v.rev === Number(wanted[1] ?? wanted[2])); if (!r) return json(res, 404, { error: '없는 도면입니다' });
-        if (r.spec.solids) return json(res, 409, { error: whyNot(r) }); const p = program(r, wanted[3] ? 2 : 1); if (wanted[1]) return json(res, 200, p);
+        const side = wanted[3] ? 2 : 1; if (r.spec.solids) { try { await pathsOf(r); } catch (e) { return json(res, 409, { error: e.message }); } if (wanted[1]) { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-encoding': 'gzip', 'cache-control': 'no-store' }); return res.end(await planner.packed(revDir(r.rev), side)); } }
+        const p = r.spec.solids ? await planner.program(revDir(r.rev), side) : program(r, side); if (wanted[1]) return json(res, 200, p);
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(p.gcode.replace(/\n/g, '\r\n'));
       }
       const part = /^\/parts\/(\d{1,6})\/(part\.stl|part\.step|drawing\.svg)$/.exec(pathname);

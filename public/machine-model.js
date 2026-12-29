@@ -81,5 +81,5 @@ export function makeMachine(job) {
   fixed.add(drum);
   const arm = new THREE.Group(); arm.position.set(-105, 0, homeNose - 12); arm.add(cyl(26, 26, 200, MAT.steel, 8), box(250, 34, 16, MAT.steel)); for (const s of [-1, 1]) { const c = new THREE.Mesh(new THREE.TorusGeometry(34, 7, 10, 24, Math.PI * 1.2), MAT.dark); c.position.x = s * 105; c.rotation.z = s > 0 ? Math.PI * 1.9 : Math.PI * 0.9; arm.add(c); }
   arm.rotation.z = Math.PI / 2; fixed.add(arm);
-  return { root, table, head, fixed, pocket, drum, arm, nozzles, homeNose, tableTop: top, tableSize: [tw, td], scale: k };
+  return { root, table, head, fixed, pocket, drum, arm, nozzles, homeNose, tableTop: top, tableSize: [tw, td], scale: k, inside: [wx - 20, back - 260] }; // inside: beyond this the camera would look at the walls from behind
 }

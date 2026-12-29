@@ -68,9 +68,17 @@ export function triangles(buffer) {
   else for (let n = v.getUint32(80, true), i = 0; i < n; i++) for (let k = 0; k < 9; k++) pts.push(v.getFloat32(96 + i * 50 + k * 4, true));
   return pts;
 }
-/** Top-down height map of a part STL (bottom at Z=0) on the stock's grid, in program coordinates (Z0 = top). Empty = -height. turned: the part lies turned over about Y, and its underside is Z0. */
-export function heightsFromStl(buffer, grid, height, turned = false) {
-  const out = new Float32Array(grid.nx * grid.ny).fill(-height), pts = triangles(buffer);
+/** Lays a part down for machining: its x or y axis points up instead of z. Changes the points; again centred, with the bottom at Z=0. */
+export function layDown(pts, up) {
+  if (up !== 'x' && up !== 'y') return pts;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let p = 0; p < pts.length; p += 3) { const [x, y, z] = [pts[p], pts[p + 1], pts[p + 2]], q = up === 'x' ? [-z, y, x] : [x, -z, y]; for (let k = 0; k < 3; k++) { pts[p + k] = q[k]; if (q[k] < lo[k]) lo[k] = q[k]; if (q[k] > hi[k]) hi[k] = q[k]; } }
+  const off = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]]; for (let p = 0; p < pts.length; p++) pts[p] -= off[p % 3]; return pts;
+}
+/** Top-down height map of a part STL (bottom at Z=0) on the stock's grid, in program coordinates (Z0 = top). Empty = -height. turned: the part lies turned over about Y, and its underside is Z0. up: the axis of the part that points up. */
+export const heightsFromStl = (buffer, grid, height, turned = false, up = 'z') => heightsOf(layDown(triangles(buffer), up), grid, height, turned);
+export function heightsOf(points, grid, height, turned) {
+  const out = new Float32Array(grid.nx * grid.ny).fill(-height), pts = turned ? points.slice() : points;
   if (turned) for (let p = 0; p < pts.length; p += 3) { pts[p] = -pts[p]; pts[p + 2] = height - pts[p + 2]; }
   for (let p = 0; p < pts.length; p += 9) {
     const [ax, ay, az, bx, by, bz, cx, cy, cz] = pts.slice(p, p + 9), det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);

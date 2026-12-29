@@ -3,15 +3,25 @@
 import { curved, deepest, flip, floorOf } from '../public/floor.js';
 import { Region, segLength } from './region.js';
 
-const CUT = { // vc m/min, fz as a share of tool diameter, ap/ae as a share of diameter; drill vc and feed per rev share
+export const CUT = { // vc m/min, fz as a share of tool diameter, ap/ae as a share of diameter; drill vc and feed per rev share
   AL6061: { vc: 250, fz: 0.008, ap: 0.5, dvc: 80, df: 0.02 }, AL7075: { vc: 220, fz: 0.0075, ap: 0.5, dvc: 70, df: 0.02 },
   S45C: { vc: 120, fz: 0.005, ap: 0.3, dvc: 60, df: 0.016 }, SUS304: { vc: 70, fz: 0.004, ap: 0.25, dvc: 30, df: 0.012 },
   BRASS: { vc: 180, fz: 0.007, ap: 0.4, dvc: 80, df: 0.018 }, POM: { vc: 250, fz: 0.01, ap: 0.7, dvc: 80, df: 0.025 },
 };
 const ENDMILLS = [1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 16];
-const S_MAX = 10000, SAFE = 30, NEAR = 2, SIDE = 3, TOP = 1, GRIP = 8, BELOW = 0.5, LEAVE = 0.2;
+export const S_MAX = 10000, SAFE = 30, NEAR = 2, SIDE = 3, TOP = 1, GRIP = 8, BELOW = 0.5, LEAVE = 0.2;
 
-const num = (v) => { const s = (Math.round(v * 1000) / 1000 || 0).toFixed(3).replace(/0+$/, ''); return s; }; // FANUC wants the decimal point
+export const num = (v) => { const s = (Math.round(v * 1000) / 1000 || 0).toFixed(3).replace(/0+$/, ''); return s; }; // FANUC wants the decimal point
+const LABEL = { face: '페이스밀', end: '엔드밀', ball: '볼엔드밀', drill: '드릴', spot: '센터드릴', chamfer: '면취공구' };
+export const CODE = { face: 'FACE MILL', end: 'END MILL', ball: 'BALL END MILL', drill: 'DRILL', spot: 'SPOT DRILL', chamfer: 'CHAMFER MILL' };
+/** A cutter with its speed and feed for the material. */
+export function cutter(type, d, cut) {
+  const flutes = type === 'face' ? 5 : type === 'end' && d >= 50 ? 6 : type === 'end' && d >= 20 ? 4 : type === 'end' && d >= 3 ? 3 : 2, drill = type === 'drill' || type === 'spot';
+  const rpm = Math.min(S_MAX, Math.round(((drill ? cut.dvc : cut.vc) * 1000) / (Math.PI * d) / 10) * 10);
+  const feed = drill ? rpm * d * cut.df : rpm * flutes * (type === 'face' ? 0.1 : Math.min(0.15, Math.max(0.005, d * cut.fz)));
+  return { type, d, flutes, rpm, feed: Math.max(20, Math.round(feed)), reach: 0, name: `${LABEL[type]} Ø${+d.toFixed(2)}` };
+}
+export const stick = (t) => Math.max(t.reach + 6, 3 * t.d, 22);
 const fit = (limit) => ENDMILLS.filter((d) => d <= limit + 1e-9).at(-1);
 
 /** side 2: the part is turned over about the Y axis (X changes sign) and what the vise held is taken off, then the features of the underside are cut. Z0 is then the finished bottom. */
@@ -21,18 +31,9 @@ export function makeProgram(spec, { number = 1, side = 1 } = {}) {
   const L = box ? base.length : base.diameter, W = box ? base.width : base.diameter;
   const stock = { shape: base.shape, length: L + 2 * SIDE, width: W + 2 * SIDE, top: TOP, bottom: -(H + GRIP) };
 
-  const LABEL = { face: '페이스밀', end: '엔드밀', ball: '볼엔드밀', drill: '드릴', spot: '센터드릴', chamfer: '면취공구' };
-  const CODE = { face: 'FACE MILL', end: 'END MILL', ball: 'BALL END MILL', drill: 'DRILL', spot: 'SPOT DRILL', chamfer: 'CHAMFER MILL' };
   function tool(type, d, reach) {
     let t = tools.find((x) => x.type === type && x.d === d);
-    if (!t) {
-      const flutes = type === 'face' ? 5 : type === 'end' && d >= 3 ? 3 : 2;
-      const drill = type === 'drill' || type === 'spot';
-      const rpm = Math.min(S_MAX, Math.round(((drill ? cut.dvc : cut.vc) * 1000) / (Math.PI * d) / 10) * 10);
-      const feed = drill ? rpm * d * cut.df : rpm * flutes * (type === 'face' ? 0.1 : Math.max(0.005, d * cut.fz));
-      t = { type, d, flutes, rpm, feed: Math.max(20, Math.round(feed)), reach: 0, name: `${LABEL[type]} Ø${+d.toFixed(2)}` };
-      tools.push(t);
-    }
+    if (!t) tools.push(t = cutter(type, d, cut));
     t.reach = Math.max(t.reach, reach);
     return t;
   }
@@ -353,6 +354,6 @@ export function makeProgram(spec, { number = 1, side = 1 } = {}) {
   out('M9'); out('M5'); out('G91 G28 Z0.'); out('G28 Y0.'); out('G90'); out('M30'); out('%');
   if (side === 1) warnings.push(`바닥 ${GRIP}mm는 바이스에 물린 자리라 남습니다. 2차 뒤집기에서 깎습니다.`, ...(Object.values(spec.bottom ?? {}).some((v) => v.length) ? ['밑면의 구멍과 단차는 2차 뒤집기에서 깎습니다.'] : []));
   return { side, file, gcode: lines.join('\n') + '\n', ops, stock, ...(side === 2 && { vise }), height: H, material, cones, reach, later: side === 1 && Object.values(spec.bottom ?? {}).some((v) => v.length), warnings: [...new Set(warnings)],
-    tools: used.map(({ n, type, d, flutes, rpm, feed, reach, name }) => ({ n, type, d, flutes, rpm, feed, name, stick: Math.max(reach + 6, 3 * d, 22) })) };
+    tools: used.map(({ reach, ...t }) => ({ ...t, stick: stick({ ...t, reach }) })) };
   }
 }

@@ -357,6 +357,27 @@ def through(shape, axis):
     return round(best + 0.007, 3)  # not exactly along an edge
 
 
+def straight_bores(shape):
+    """Bores along x, y or z (axis), centred at u, v (the other two in order), from "from" to "to": these can be drilled."""
+    walls, holes = {}, []
+    for q in shape.Faces:
+        if isinstance(q.Surface, Part.Cylinder) and q.Orientation == "Reversed":
+            c, r = q.Surface.Center, q.ParameterRange
+            along = next((k for k in "xyz" if abs(getattr(q.Surface.Axis, k)) > 0.99999), None)
+            if along:
+                b, up = q.optimalBoundingBox(True, False), along.upper()
+                walls.setdefault((along, round(2 * q.Surface.Radius, 3), *(round(getattr(c, k), 3) for k in "xyz" if k != along)), []).append([getattr(b, up + "Min"), getattr(b, up + "Max"), r[1] - r[0]])
+    for (along, d, u, v), parts in walls.items():
+        stack = []
+        for lo, hi, turn in sorted(parts):
+            if stack and lo < stack[-1][1] + 0.01:
+                stack[-1][1], stack[-1][2] = max(hi, stack[-1][1]), stack[-1][2] + turn
+            else:
+                stack.append([lo, hi, turn])
+        holes += [{"axis": along, "u": u, "v": v, "d": d, "from": round(lo, 2), "to": round(hi, 2)} for lo, hi, turn in stack if turn > 5.5]
+    return holes
+
+
 def open_step(file, out, name, material):
     """Takes a finished 3D part from a STEP file as it is: nothing is read or guessed."""
     whole = Part.Shape()
@@ -391,7 +412,7 @@ def open_step(file, out, name, material):
     spec = {"name": name, "material": material, "base": base, "holes": [], "pockets": [], "cavities": [], "bottom": {"holes": [], "pockets": [], "cavities": []},
             "corners": {"type": "none", "size": 0}, "solids": [], "sections": sections, "step": True}
     report = {"size": size, "volume_cm3": round(shape.Volume / 1000, 3), "mass_g": round(shape.Volume / 1000 * DENSITY[material], 1), "faces": len(shape.Faces),
-              "bores": [{"diameter": d, "count": n} for d, n in sorted(bores.items(), reverse=True)]}
+              "bores": [{"diameter": d, "count": n} for d, n in sorted(bores.items(), reverse=True)], "holes": straight_bores(shape)}
     for file, data in (("spec.json", spec), ("report.json", report)):
         with open(os.path.join(out, file), "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False)
@@ -413,6 +434,8 @@ def main(spec_path, out):
         fh.write(sheet(shape, spec.get("sections", []), spec["base"]) if spec.get("solids") else drawing(shape, any((spec.get("bottom") or {}).values())))
     report = {"size": [round(v, 3) for v in (bb.XLength, bb.YLength, bb.ZLength)], "volume_cm3": round(shape.Volume / 1000, 3),
               "mass_g": round(shape.Volume / 1000 * DENSITY[spec["material"]], 1), "faces": len(shape.Faces)}
+    if spec.get("solids"):
+        report["holes"] = straight_bores(shape)
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh)
 

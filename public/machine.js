@@ -10,7 +10,7 @@ import { live } from '/live.js';
 const $ = (id) => document.getElementById(id), V = THREE.Vector3;
 const METAL = { AL6061: [0xdfe4e8, 1, 0.27], AL7075: [0xd3d9de, 1, 0.29], S45C: [0xb9bfc4, 1, 0.3], SUS304: [0xd6d6d2, 1, 0.24], BRASS: [0xe6bf5c, 1, 0.26], POM: [0xf2f1ea, 0, 0.45] };
 const CHIP = { AL6061: 0xe6eaee, AL7075: 0xdfe4e8, S45C: 0x8f8ba0, SUS304: 0xd0c3a0, BRASS: 0xf0c95a, POM: 0xffffff };
-const SPEEDS = [1, 2, 5, 10, 20, 50];
+const SPEEDS = [1, 2, 5, 10, 20, 50, 100, 200, 500];
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75)); renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -141,13 +141,13 @@ function seek(t) {
 const playLabel = (text) => { $('play').querySelector('span').textContent = text; $('playicon').setAttribute('href', `/icons.svg#${text === '멈춤' ? 'pause' : 'play'}`); };
 function setPlaying(on) { if (on && finished) seek(0); playing = on; playLabel(on ? '멈춤' : '가공 시작'); if (on) controls.autoRotate = false; }
 function setSpeed(v) { speed = v; $('speed').textContent = `${v}배속`; }
-const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`, mm = (v) => (v < 0.005 ? '0.00' : v.toFixed(2));
+const two = (v) => String(Math.floor(v)).padStart(2, '0'), clock = (s) => (s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two((s % 3600) / 60)}:${two(s % 60)}`), mm = (v) => (v < 0.005 ? '0.00' : v.toFixed(2));
 function finish() {
   if (finished) return; finished = true; playing = false; playLabel('다시 가공');
   const box = $('result'), h = document.createElement('h2'), p = document.createElement('p'), q = document.createElement('p'); h.textContent = side === 2 ? '2차 가공 완료' : '1차 가공 완료';
   if (design) {
     const c = compare(grid, design, job.height, job.cones, job), ok = c.overcut < 0.05 && c.leftover < 0.05;
-    p.className = ok ? 'good' : 'bad'; p.textContent = ok ? `원래 도면과 일치합니다${job.reach?.length ? '(공구가 둥글어 남는 구석 제외)' : ''}. 더 깎인 곳 ${mm(c.overcut)}mm, 덜 깎인 곳 ${mm(c.leftover)}mm` : `원래 도면과 다른 곳이 ${(c.badShare * 100).toFixed(2)}% 있습니다. 더 깎인 깊이 최대 ${mm(c.overcut)}mm, 남은 높이 최대 ${mm(c.leftover)}mm`;
+    const free = c.overcut < 0.05; p.className = ok || (job.step && free) ? 'good' : 'bad'; p.textContent = job.step && free && !ok ? `원본보다 더 깎인 곳이 없습니다. 이쪽에서 본 넓이의 ${((1 - c.badShare) * 100).toFixed(1)}%가 원본과 같고, 나머지에는 공구가 닿지 않아 살이 남았습니다.` : ok ? `${job.step ? '원본 3D와' : '원래 도면과'} 일치합니다${job.reach?.length ? '(공구가 둥글어 남는 구석 제외)' : ''}. 더 깎인 곳 ${mm(c.overcut)}mm, 덜 깎인 곳 ${mm(c.leftover)}mm` : `${job.step ? '원본 3D와' : '원래 도면과'} 다른 곳이 ${(c.badShare * 100).toFixed(2)}% 있습니다. 더 깎인 깊이 최대 ${mm(c.overcut)}mm, 남은 높이 최대 ${mm(c.leftover)}mm`;
   } else p.textContent = '도면과 비교하지 못했습니다.';
   q.className = 'note'; q.textContent = `기계 시간으로 ${clock(prog.seconds)}, 공구 ${job.tools.length}개, 깎아낸 양 ${(grid.removed / 1000).toFixed(1)}cm³. 측정 간격 ${grid.cell.toFixed(2)}mm의 화면 계산값입니다.`;
   box.replaceChildren(h, p, q); if (side === 1) { const b = document.createElement('button'); b.className = 'go'; b.textContent = '뒤집어서 바닥 깎기'; b.onclick = () => open(revShown, named, 2); box.append(b); } box.hidden = false; view('part'); controls.autoRotate = true;
@@ -185,7 +185,7 @@ function frame(now) {
   if (tween) { tween.t = Math.min(1, tween.t + dt / 0.9); const e = tween.t * tween.t * (3 - 2 * tween.t); camera.position.lerpVectors(tween.a, tween.b, e); controls.target.lerpVectors(tween.ta, tween.tb, e); if (tween.t === 1) tween = null; }
   if (job) {
     let volume = 0; const cur = prog.moves[Math.min(index, prog.moves.length - 1)];
-    if (playing) { const rate = cur.kind === 'change' ? Math.min(speed, CHANGE_S / 1.6) : cur.kind === 'rapid' ? Math.min(speed, 6) : speed; volume = advance(time + dt * rate, 12); if (index >= prog.moves.length) finish(); }
+    if (playing) { const rate = cur.kind === 'change' ? Math.min(speed, CHANGE_S / 1.6) : cur.kind === 'rapid' ? Math.min(speed, Math.max(6, speed / 5)) : speed; volume = advance(time + dt * rate, 12); if (index >= prog.moves.length) finish(); }
     const v = prog.moves[Math.min(index, prog.moves.length - 1)], change = v.kind === 'change' ? (time - v.start) / v.dur : -1;
     const shown = change >= 0 && change < 0.5 ? (prog.moves[index - 1]?.tool ?? 0) : v.tool, tool = tools.get(shown);
     meshes.forEach((g, n) => { g.visible = n === shown; });
@@ -195,9 +195,9 @@ function frame(now) {
     if (change >= 0) { const s = (a, b) => Math.min(1, Math.max(0, (change - a) / (b - a))), e = (x) => x * x * (3 - 2 * x); m.arm.rotation.z = Math.PI / 2 - (Math.PI / 2) * e(s(0.18, 0.34)) - Math.PI * e(s(0.42, 0.6)) - (Math.PI / 2) * e(s(0.7, 0.84)); m.arm.position.z = m.homeNose - 12 - 60 * (e(s(0.34, 0.42)) - e(s(0.6, 0.68))); const from = m.pocket(prog.moves[index - 1]?.tool), to = m.pocket(v.tool); m.drum.rotation.z = -((from + (to - from) * e(s(0, 0.4))) / 16) * 2 * Math.PI; }
     const turning = v.s > 0 && playing; if (turning) spinAngle -= dt * 34; if (tool) { const u = meshes.get(shown).userData; u.spin.rotation.z = spinAngle; u.blur.visible = turning; }
     follow += ((cam === 'machine' ? 0 : 1) - follow) * Math.min(1, dt * 5);
-    m.table.position.set(-pos.x, -pos.y, 0); m.root.position.set(pos.x * follow, pos.y * follow, 0);
+    m.table.position.set(-pos.x, -pos.y, 0); m.root.position.set(pos.x * follow, pos.y * follow, 0); m.fixed.visible = Math.abs(camera.position.x - m.root.position.x) < m.inside[0] && camera.position.y - m.root.position.y < m.inside[1];
     if (cam === 'tool' && !tween) { const d = new V(pos.x * 0.9, pos.y * 0.9, Math.max(-job.height, Math.min(8, pos.z))).sub(controls.target).multiplyScalar(Math.min(1, dt * 2.2)); controls.target.add(d); camera.position.add(d); }
-    sun.position.copy(controls.target).add(sunAt); sun.target.position.copy(controls.target); const w = cam === 'machine' ? 620 * m.scale : size() * 1.5; if (sun.shadow.camera.right !== w) { Object.assign(sun.shadow.camera, { left: -w, right: w, top: w, bottom: -w, near: 10, far: 1800 }); sun.shadow.camera.updateProjectionMatrix(); }
+    sun.position.copy(controls.target).addScaledVector(sunAt, Math.max(1, size() / 400)); sun.target.position.copy(controls.target); const w = cam === 'machine' ? 620 * m.scale : size() * 1.5; if (sun.shadow.camera.right !== w) { Object.assign(sun.shadow.camera, { left: -w, right: w, top: w, bottom: -w, near: 10, far: Math.max(1800, w * 2.5) }); sun.shadow.camera.updateProjectionMatrix(); }
     load += ((volume > 0 ? Math.min(1, volume / (dt * speed * 260 + 0.01)) : 0) - load) * Math.min(1, dt * 12);
     if (playing && volume > 0 && tool) throwChips(volume, tool); moveChips(dt); moveCoolant(dt, playing && v.coolant && v.s > 0 && change < 0, tool ?? { d: 10 });
     sound.set(turning ? v.s : 0, tool?.flutes ?? 2, load, change >= 0 && playing);
@@ -230,25 +230,25 @@ async function firstSide(rev) {
   return g;
 }
 let turn = 0; // the latest request to open a program: an older one still loading gives up
-async function open(rev, name, which = 1) {
+async function open(rev, name, which = 1, solid = false) { // solid: known by its shape only, so its paths take a while
   const mine = ++turn, first = which === 2 && side === 1 && finished && revShown === rev ? grid : null;
-  revShown = rev; named = name; playing = false; document.querySelectorAll('[data-side]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.side === which)); $('empty').hidden = false; $('empty').textContent = which === 2 ? '1차 가공을 마친 부품을 뒤집는 중' : 'G코드를 만들고 기계를 준비하는 중';
+  revShown = rev; named = name; playing = false; document.querySelectorAll('[data-side]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.side === which)); $('empty').hidden = false; $('empty').textContent = which === 2 ? '1차 가공을 마친 부품을 뒤집는 중' : solid ? '부품 모양에서 공구가 지나갈 길을 계산하는 중입니다. 큰 부품은 1분쯤 걸립니다.' : 'G코드를 만들고 기계를 준비하는 중';
   try {
     const res = await fetch(`/api/program/${rev}${which === 2 ? '-2' : ''}`), next = await res.json(); if (!res.ok) throw new Error(next.error);
     const stl = await fetch(`/parts/${rev}/part.stl`).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null), done = which === 2 ? first ?? await firstSide(rev) : null; if (mine !== turn) return;
     if (m) { scene.remove(m.root); m.root.traverse((o) => { o.geometry?.dispose(); }); stockMesh.material.dispose(); tex.h.dispose(); tex.mark.dispose(); }
-    job = null; side = which; prog = readProgram(next.gcode); tools = toolTable(next.tools, prog.moves); grid = new Stock(next.stock); design = stl && heightsFromStl(stl, grid, next.height, which === 2);
+    job = null; side = which; prog = readProgram(next.gcode); tools = toolTable(next.tools, prog.moves); grid = new Stock(next.stock); design = stl && heightsFromStl(stl, grid, next.height, which === 2, next.up);
     if (done) grid.turnOver({ first: done, height: next.height });
     m = makeMachine(next); scene.add(m.root); meshes = new Map(next.tools.map((t) => { const g = makeTool(t); m.head.add(g); return [t.n, g]; })); job = next; makeStock(); makeParticles();
     index = 0; time = 0; finished = false; shownLine = -1; shownOp = -2; pos = { x: 0, y: 0, z: 150 }; $('result').hidden = true; $('empty').hidden = true; $('name').textContent = name;
     schedule(next.ops);
     $('warnings').replaceChildren(...next.warnings.map((w) => { const li = document.createElement('li'); li.textContent = w; return li; })); $('warnhead').hidden = !next.warnings.length; $('warnhead').querySelector('span').textContent = `확인할 점 ${next.warnings.length}개`; $('download').href = `/parts/${rev}/program${which === 2 ? '-2' : ''}.nc`; $('download').download = `${next.file}.nc`;
-    setSpeed(SPEEDS.find((s) => prog.seconds / s < 75) ?? 50); view('part'); camera.position.copy(tween.b); controls.target.copy(tween.tb); tween = null; setPlaying(true);
-  } catch (e) { if (mine !== turn) return; job = null; $('empty').hidden = false; $('empty').textContent = /^이 부품은/.test(e.message) ? e.message : `가공 시뮬레이션을 준비하지 못했습니다. ${e.message}`; }
+    setSpeed(SPEEDS.find((s) => prog.seconds / s < 75) ?? SPEEDS.at(-1)); controls.maxDistance = Math.max(2600, size() * 5); camera.far = Math.max(9000, size() * 12); camera.updateProjectionMatrix(); Object.assign(scene.fog, { near: Math.max(1800, size() * 4), far: Math.max(4200, size() * 9) }); view('part'); camera.position.copy(tween.b); controls.target.copy(tween.tb); tween = null; setPlaying(true);
+  } catch (e) { if (mine !== turn) return; job = null; $('empty').hidden = false; $('empty').textContent = `가공 시뮬레이션을 준비하지 못했습니다. ${e.message}`; }
 }
 live((s) => {
   const r = s.revisions.find((x) => x.rev === s.current);
-  if (!r) { $('empty').hidden = false; $('empty').textContent = '가공할 도면이 없습니다. 도면 화면에서 부품을 먼저 만들어 주세요.'; } else if (r.rev !== revShown) open(r.rev, r.spec.name, revShown === 0 && location.hash === '#2' ? 2 : 1);
+  if (!r) { $('empty').hidden = false; $('empty').textContent = '가공할 도면이 없습니다. 도면 화면에서 부품을 먼저 만들어 주세요.'; } else if (r.rev !== revShown) open(r.rev, r.spec.name, revShown === 0 && location.hash === '#2' ? 2 : 1, !!r.spec.solids);
   else if (look !== null && s.look.seq !== look && s.look.command) command(s.look.command);
   look = s.look.seq;
 });

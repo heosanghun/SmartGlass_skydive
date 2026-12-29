@@ -5,13 +5,14 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/server.js';
+import { gzipSync } from 'node:zlib';
 import { plate } from './fixtures.js';
 
-async function start(t, interpret, dataDir, remote) {
+async function start(t, interpret, dataDir, remote, planner = { plan: async () => { throw new Error('계산하지 못했습니다'); }, planned: () => null }) {
   dataDir ??= await mkdtemp(path.join(os.tmpdir(), 'sky-'));
   const buildPart = async (_s, dir) => { await mkdir(dir, { recursive: true }); await writeFile(path.join(dir, 'part.step'), 'STEP'); return { size: [1, 1, 1], volume_cm3: 1, mass_g: 1, faces: 6 }; };
   const openStep = async (_f, dir, name) => ({ spec: { name, material: 'AL6061', base: { shape: 'box', length: 1, width: 1, height: 1 }, solids: [], sections: [], step: true }, report: await buildPart(null, dir) });
-  const server = await createApp({ dataDir, interpret, buildPart, openStep, remote });
+  const server = await createApp({ dataDir, interpret, buildPart, openStep, planner, remote });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://localhost:${server.address().port}`;
@@ -106,4 +107,12 @@ test('a STEP file is shown as it is, and anything else is turned away', async (t
   assert.equal((await fetch(`${a.base}/parts/1/program.nc`)).status, 409);
   await a.post('/api/command', { text: '구멍을 키워 줘' }); assert.equal(asked[0].current, null); assert.match(asked[0].recent[0].text, /고칠 수 없다/); assert.equal((await a.state()).current, 1);
   assert.equal((await (await a.post('/api/command', { text: 'STP 예제 보여줘' })).json()).rev, 2); assert.equal((await (await a.post('/api/example', { which: 'nist-ctc-02' })).json()).rev, 2); assert.equal((await a.state()).revisions.length, 2);
+});
+test('the paths of a STEP part are worked out as soon as it is open, and asking too early is no mistake', async (t) => {
+  let ready = false, go; const planned = [], done = new Promise((r) => { go = () => { ready = true; r(); }; }), p = (side) => ({ side, gcode: `(SIDE ${side})\nM30\n`, tools: [1, 2], lines: 2, seconds: 9000, rest: '옆으로 난 구멍 3개', warnings: [] });
+  const a = await start(t, design, undefined, undefined, { plan: (dir, _s, _h, number) => { planned.push([path.basename(dir), number]); return done; }, planned: () => (ready ? 'ready' : 'working'), program: async (_d, side) => p(side), packed: async (_d, side) => gzipSync(JSON.stringify(p(side))) });
+  await fetch(`${a.base}/api/step?name=x.stp`, { method: 'PUT', body: 'ISO-10303-21;\nHEADER;' }); assert.deepEqual(planned[0], ['r0001', 1]);
+  const say = async (text) => (await a.post('/api/command', { text })).json(), early = await say('시뮬레이션'); assert.equal(early.action, 'view'); assert.match(early.reply, /계산하는 중/); assert.equal((await a.state()).look.command, 'simulate');
+  const page = fetch(`${a.base}/api/program/1`), file = fetch(`${a.base}/parts/1/program-2.nc`); go(); assert.equal((await (await page).json()).side, 1); assert.match(await (await file).text(), /SIDE 2\)\r\n/); // both wait until the paths are there
+  assert.match((await say('뒤집어서 깎아줘')).reply, /뒤집어.*G코드 2줄, 공구 2개.*3시간입니다\. 옆으로 난 구멍 3개는 .*남습니다/);
 });
